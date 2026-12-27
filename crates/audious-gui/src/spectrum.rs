@@ -288,6 +288,17 @@ impl Spectrum {
 		}
 	}
 
+	/// How tall the bars are `along` the picture (0 its left edge, 1 its right), from 0 to 1,
+	/// running straight from the middle of each bar to the middle of the next.
+	pub fn level_at(&self, along: f32) -> f32 {
+		let last = self.count - 1;
+		let place = (along * self.count as f32 - 0.5).clamp(0.0, last as f32);
+		let left = place as usize;
+		let right = (left + 1).min(last);
+		let (a, b) = (self.bars[left].level, self.bars[right].level);
+		a + (b - a) * (place - left as f32)
+	}
+
 	/// Whether every bar and cap has sunk to the bottom, so there is nothing left to animate.
 	pub fn is_resting(&self) -> bool {
 		self.bars[..self.count]

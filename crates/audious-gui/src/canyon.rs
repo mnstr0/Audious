@@ -35,8 +35,11 @@
 //!   [`CanyonScene::music_in`]). So the land between the line and the camera is a record of the
 //!   last few seconds. A band is measured against its own recent average (see [`band_height`]),
 //!   so quiet songs move as much as loud ones.
-//! - *The line of light* is the crest of that growing land, [`LINE_AHEAD`] in front of the camera.
-//!   It stands near the end of the land, so it moves against the sky. The ridges it leaves behind still glow, and cool as they roll nearer.
+//! - *The line of light* is a spectrum analyser, drawn as one line along the crest of that growing
+//!   land: bass at the left edge of the picture, treble at the right (see
+//!   [`CanyonScene::move_line`]). It is [`LINE_AHEAD`] in front of the camera, near the end of the
+//!   land, so it moves against the sky. The ridges it leaves behind still glow, and cool as they
+//!   roll nearer.
 //! - *Pulses*: each bass beat sends a wave of light from the line down the land towards the
 //!   camera (see [`CanyonScene::pulse`]).
 //!
@@ -53,6 +56,7 @@ use std::time::Duration;
 use crate::canyon_scenes::{Land, Leg, Palette, Tour};
 use crate::lava_lamp::mix;
 use crate::lines::{eased, followed, unit};
+use crate::spectrum::Spectrum;
 use crate::state::Transport;
 
 use gpui::{
@@ -131,7 +135,7 @@ const LEDGE_HEIGHT: f32 = 4.6;
 const LEDGES: f32 = 0.8;
 /// How long the growing land takes to rise and to sink with the music, about two thirds of the way.
 ///
-/// Rising is quick, so the line jumps with the beat; [`PICTURE_LEAD`] makes up for the little time it
+/// Rising is quick, so the land jumps with the beat; [`PICTURE_LEAD`] makes up for the little time it
 /// does take. Sinking takes a few rows, so a beat leaves a hill that tapers off and not a slab.
 const LAND_RISE: Duration = Duration::from_millis(20);
 const LAND_FALL: Duration = Duration::from_millis(300);
@@ -198,6 +202,20 @@ const FOOT_SPARE: f32 = 3.0;
 /// land, so it is the skyline, with only the sky behind it. Any farther, and the hills in front
 /// would hide most of it.
 const LINE_AHEAD: f32 = 40.0;
+/// How many frequency bands the line of light shows, from the left edge of the picture to the
+/// right.
+pub const LINE_BANDS: usize = 48;
+/// How far a band at its loudest lifts the line above the quiet land (world units).
+const LINE_LIFT: f32 = 12.0;
+/// How much the line's peaks stand out: each band's height is raised to this power, which lowers
+/// the middling bands more than the loud ones.
+const LINE_CONTRAST: f32 = 2.0;
+/// How much the highest band is turned up (decibels), and the ones below it evenly less, down to
+/// nothing for the lowest. Music has less and less power towards the treble, so without this the
+/// right side of the line would hardly move.
+const LINE_TILT_DB: f32 = 14.0;
+/// How far apart the line's points are, compared with the land's: closer, so narrow peaks show.
+const LINE_DETAIL: f32 = 0.5;
 /// The music's bands spread across this many times the valley's half-width, so each is wide
 /// enough to make a hill.
 const MUSIC_SPREAD: f32 = 1.5;
@@ -317,9 +335,11 @@ pub struct CanyonScene {
 	/// The music's shape right now: each band's height from 0 to 1 (see [`band_height`]),
 	/// smoothed so it follows the beat without jitter. The pulses follow this.
 	bands: Bands,
-	/// The same, following the music more slowly: the shape of the line of light, and of the
-	/// land it leaves behind (see [`LAND_RISE`]).
+	/// The same, following the music more slowly: the shape of the land growing under the line of
+	/// light, and left behind it (see [`LAND_RISE`]).
 	land_bands: Bands,
+	/// The spectrum the line of light shows, moving like the Spectrum visualizer's bars.
+	line: Spectrum,
 	/// Each band's recent average loudness (decibels), or `None` before any music has been heard.
 	averages: Option<Bands>,
 	/// The bands each row had when the line passed over it, by row number (see [`born_slot`]).
@@ -341,6 +361,8 @@ impl Default for CanyonScene {
 			energy: 0.0,
 			bands: [0.0; CANYON_BANDS],
 		};
+		let mut line = Spectrum::default();
+		line.set_bar_count(LINE_BANDS);
 		CanyonScene {
 			tour: Tour::new(0),
 			distance: 0.0,
@@ -348,6 +370,7 @@ impl Default for CanyonScene {
 			energy: 0.0,
 			bands: [0.0; CANYON_BANDS],
 			land_bands: [0.0; CANYON_BANDS],
+			line,
 			averages: None,
 			born_bands: [[0.0; CANYON_BANDS]; BORN],
 			notes: [silence; NOTES],
@@ -409,6 +432,26 @@ impl CanyonScene {
 			|| self.speed > 0.0
 			|| self.energy > SETTLED_ENERGY
 			|| !settled
+	}
+
+	/// Move the line of light on by `elapsed`, with each of its [`LINE_BANDS`] bands at `band_db`
+	/// (as for [`Self::advance`]). It sinks after a stop and freezes while paused. Returns whether
+	/// it is still moving.
+	pub fn move_line(&mut self, elapsed: Duration, transport: Transport, band_db: &[f32]) -> bool {
+		match transport {
+			Transport::Paused => return false,
+			Transport::Playing => {
+				let step = LINE_TILT_DB / (LINE_BANDS - 1) as f32;
+				let tilted: Vec<f32> = band_db
+					.iter()
+					.enumerate()
+					.map(|(band, db)| db + step * band as f32)
+					.collect();
+				self.line.update(&tilted, elapsed);
+			}
+			Transport::Stopped => self.line.update(&[], elapsed),
+		}
+		transport == Transport::Playing || !self.line.is_resting()
 	}
 
 	/// Note down the music of this moment for every [`NOTE_TIME`] of `elapsed`, so the
@@ -1003,12 +1046,20 @@ fn rows_in_view(scene: &CanyonScene, camera: &Camera, cache: &mut GroundCache) -
 	rows
 }
 
-/// The row under the line of light: the land there, in the shape of the music of this moment.
+/// The row under the line of light: the quiet land there, lifted by the line's spectrum. Where the
+/// spectrum is low it follows the growing land instead, so it never sinks into it.
 fn growing_edge(scene: &CanyonScene, camera: &Camera, spacing: f32) -> Row {
 	let z = camera.z + LINE_AHEAD;
 	let land = scene.tour.leg(z).land();
+	let spacing = spacing * LINE_DETAIL;
 	let (first, last) = camera.columns(LINE_AHEAD, spacing);
-	let height_at = |x: f32, z: f32| ground_height(x, z, &scene.land_bands, &land);
+	let height_at = |x: f32, z: f32| {
+		let (on_screen, _) = camera.place(x, 0.0, LINE_AHEAD);
+		let along = (on_screen - camera.left) / (camera.right - camera.left);
+		let quiet = ground_height(x, z, &[0.0; CANYON_BANDS], &land);
+		let growing = ground_height(x, z, &scene.land_bands, &land);
+		growing.max(quiet + LINE_LIFT * scene.line.level_at(along).powf(LINE_CONTRAST))
+	};
 	let ground: Vec<Ground> = (first..=last)
 		.map(|column| ground_at(height_at, column as f32 * spacing, z))
 		.collect();
@@ -1804,6 +1855,53 @@ mod tests {
 		}
 	}
 
+	/// How far above the quiet land the line stands at each tenth of the picture's width, after two
+	/// seconds of music where only `band` is loud.
+	fn line_with_one_loud(band: usize) -> Vec<f32> {
+		let mut db = vec![-90.0; LINE_BANDS];
+		db[band] = -10.0;
+		let mut scene = CanyonScene::default();
+		for _ in 0..200 {
+			scene.move_line(Duration::from_millis(10), Transport::Playing, &db);
+		}
+		let camera = Camera::new(scene.distance, scene.tour, self::band(800.0, 400.0));
+		let quiet = growing_edge(&CanyonScene::default(), &camera, COLUMN_SPACING);
+		let line = growing_edge(&scene, &camera, COLUMN_SPACING);
+		(0..=10)
+			.map(|tenth| tenth as f32 * 80.0)
+			.map(|x| y_at(&quiet.points, x) - y_at(&line.points, x))
+			.collect()
+	}
+
+	#[test]
+	fn the_line_shows_bass_on_the_left_and_treble_on_the_right() {
+		for (band, tenth) in [(2, 0), (LINE_BANDS / 2, 5), (LINE_BANDS - 3, 10)] {
+			let lifted = line_with_one_loud(band);
+			assert!(lifted[tenth] > 20.0, "band {band}: {lifted:?}");
+			for (other, lift) in lifted.iter().enumerate() {
+				let far = other.abs_diff(tenth) >= 4;
+				assert!(!far || *lift < 1.0, "band {band}: {lifted:?}");
+			}
+		}
+	}
+
+	#[test]
+	fn the_line_freezes_while_paused_and_sinks_after_a_stop() {
+		let mut scene = CanyonScene::default();
+		let frame = Duration::from_millis(10);
+		let loud = vec![-10.0; LINE_BANDS];
+		for _ in 0..100 {
+			assert!(scene.move_line(frame, Transport::Playing, &loud));
+		}
+		let playing = scene.line;
+		assert!(playing.level_at(0.5) > 0.5);
+		assert!(!scene.move_line(frame, Transport::Paused, &[]));
+		assert_eq!(scene.line, playing);
+		let frames = (0..1000).take_while(|_| scene.move_line(frame, Transport::Stopped, &[]));
+		assert!(frames.count() < 300, "comes to rest");
+		assert_eq!(scene.line.level_at(0.5), 0.0);
+	}
+
 	#[test]
 	fn the_line_lies_on_the_land_it_leaves_behind() {
 		let scene = played(5.0, -8.0, 0.15);
@@ -1822,8 +1920,14 @@ mod tests {
 			.to_vec();
 		let z = row as f32 * ROW_SPACING;
 		let land = Row::new(z, Crest::Bare, &ground, columns.0, COLUMN_SPACING, &camera);
-		for (line, land) in line.points.iter().zip(&land.points) {
-			assert!((line.1 - land.1).abs() < 0.1, "{line:?} {land:?}");
+		// The line has more points than the land, so compare them at the land's, all across the
+		// picture. (Outside it, the two end at different places.)
+		let in_picture = |point: &&Spot| (camera.left..=camera.right).contains(&point.0);
+		let seen: Vec<&Spot> = land.points.iter().filter(in_picture).collect();
+		assert!(seen.len() > 20, "{}", seen.len());
+		for land in seen {
+			let line = y_at(&line.points, land.0);
+			assert!((line - land.1).abs() < 0.1, "{line} {land:?}");
 		}
 	}
 

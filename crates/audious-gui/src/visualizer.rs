@@ -40,7 +40,7 @@
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
 //! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
-//!   follows it (bass in the middle, treble to the sides) and sends a pulse of light down the
+//!   shows its spectrum (bass on the left, treble on the right) and sends a pulse of light down the
 //!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
 //!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
 //! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
@@ -73,7 +73,8 @@ use audious_core::Scope;
 
 use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
 use crate::canyon::{
-	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, PICTURE_LEAD, paint_canyon, smoothstep,
+	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, LINE_BANDS, PICTURE_LEAD, paint_canyon,
+	smoothstep,
 };
 use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
 use crate::clock::local_time;
@@ -755,7 +756,10 @@ impl VisualizerPanel {
 		// What is coming out of the speakers now, so the line jumps with the beat.
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		let bands = self.band_levels(heard, CANYON_BANDS, cx);
-		let moving = self.canyon.advance(elapsed, transport, music, &bands);
+		let line_bands = self.band_levels(heard, LINE_BANDS, cx);
+		let flying = self.canyon.advance(elapsed, transport, music, &bands);
+		let line_moving = self.canyon.move_line(elapsed, transport, &line_bands);
+		let moving = flying || line_moving;
 		self.last_canyon = moving.then_some(now);
 		moving
 	}
