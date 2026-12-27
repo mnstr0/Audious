@@ -274,7 +274,7 @@ fn config_score(spec: &StreamSpec, channels: u16, fmt: SampleFormat) -> (u32, bo
 pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputFormat> {
 	let configs: Vec<_> = device
 		.supported_output_configs()
-		.map_err(device_err)?
+		.map_err(|e| open_err(device_name(device), e))?
 		.filter(|c| format_rank(c.sample_format()) > 0)
 		.collect();
 
@@ -305,7 +305,9 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 	}
 
 	// Fall back to the device default rate and resample.
-	let default = device.default_output_config().map_err(device_err)?;
+	let default = device
+		.default_output_config()
+		.map_err(|e| open_err(device_name(device), e))?;
 	let rate = default.sample_rate();
 	let (channels, sample_format, buffer_range) = match best_at(rate) {
 		Some(c) => (c.channels(), c.sample_format(), c.buffer_size()),
@@ -593,7 +595,7 @@ where
 	};
 	device
 		.build_output_stream(*config, callback, err_fn, None)
-		.map_err(device_err)
+		.map_err(|e| open_err(device_name(device), e))
 }
 
 /// Whether an error from a running cpal stream means it won't play again until it is reopened.
@@ -1101,6 +1103,26 @@ fn device_err(e: impl fmt::Display) -> Error {
 	Error::Device(e.to_string())
 }
 
+/// The device's name, for messages.
+fn device_name(device: &cpal::Device) -> String {
+	device
+		.description()
+		.map_or_else(|_| "The sound output".into(), |name| name.to_string())
+}
+
+/// An error from opening the device called `name`: [`Error::DeviceBusy`] if the system says
+/// another program is using it. Linux and Windows say so; for macOS see [`is_unknown_device`].
+fn open_err(name: String, e: cpal::Error) -> Error {
+	if e.kind() == cpal::ErrorKind::DeviceBusy {
+		Error::DeviceBusy {
+			device: name,
+			holder: None,
+		}
+	} else {
+		device_err(e)
+	}
+}
+
 /// Core Audio's "there is no such object" error (`kAudioHardwareBadObjectError`): the letters
 /// `!obj` read as one number.
 const CORE_AUDIO_BAD_OBJECT: u32 = u32::from_be_bytes(*b"!obj");
@@ -1151,6 +1173,20 @@ mod tests {
 		assert!(is_unknown_device(&gone));
 		assert!(!is_unknown_device(&device_err("no default output device")));
 		assert!(!is_unknown_device(&Error::NoAudioTrack));
+	}
+
+	#[test]
+	fn a_busy_device_is_told_apart_from_other_errors() {
+		let busy = open_err("Speakers".into(), cpal::ErrorKind::DeviceBusy.into());
+		assert!(
+			matches!(&busy, Error::DeviceBusy { device, holder: None } if device == "Speakers"),
+			"{busy:?}"
+		);
+		let gone = open_err(
+			"Speakers".into(),
+			cpal::ErrorKind::DeviceNotAvailable.into(),
+		);
+		assert!(matches!(gone, Error::Device(_)), "{gone:?}");
 	}
 
 	#[test]

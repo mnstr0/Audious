@@ -23,6 +23,7 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::mem::{MaybeUninit, size_of};
+use std::process::Command;
 use std::ptr::{NonNull, null, null_mut};
 use std::time::{Duration, Instant};
 
@@ -159,7 +160,7 @@ impl Hog {
 			Some(pid) => {
 				return Err(Error::DeviceBusy {
 					device: card.name.clone(),
-					holder: Some(format!("process {pid}")),
+					holder: Some(holder_text(pid)),
 				});
 			}
 			None => {
@@ -227,10 +228,44 @@ fn hog_owner(device: AudioObjectID) -> Option<i32> {
 	(pid != -1).then_some(pid)
 }
 
-/// The id of another process holding hog mode on the device with this cpal id, if any.
-pub(crate) fn other_hog_owner(device_id: &str) -> Option<i32> {
-	let device = device_for_uid(uid_of_device_id(device_id)?)?;
-	hog_owner(device).filter(|&pid| pid != own_pid())
+/// The error naming the app that holds a device in hog mode: the device with the cpal id
+/// `selected`, or any device if that is `None`. `None` if no other app holds it.
+pub(crate) fn held_by_other(selected: Option<&str>) -> Option<Error> {
+	cards()
+		.ok()?
+		.into_iter()
+		.filter(|card| selected.is_none_or(|id| card.device_id() == id))
+		.find_map(|card| {
+			let pid = hog_owner(device_for_uid(&card.uid)?).filter(|&pid| pid != own_pid())?;
+			Some(Error::DeviceBusy {
+				device: card.name,
+				holder: Some(holder_text(pid)),
+			})
+		})
+}
+
+/// How messages name the process `pid`: `Plex (process 42)`, or `process 42` if its name can't
+/// be found.
+fn holder_text(pid: i32) -> String {
+	// `ps` comes with macOS. It prints the path of the process's program and nothing else.
+	let path = Command::new("/bin/ps")
+		.args(["-o", "comm=", "-p", &pid.to_string()])
+		.output()
+		.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+		.unwrap_or_default();
+	match app_name(&path) {
+		Some(name) => format!("{name} (process {pid})"),
+		None => format!("process {pid}"),
+	}
+}
+
+/// The app a program belongs to: `Plex` for `/Applications/Plex.app/Contents/MacOS/Plex`. For a
+/// program outside an app, its file name.
+fn app_name(path: &str) -> Option<&str> {
+	path.split('/')
+		.find_map(|part| part.strip_suffix(".app"))
+		.or_else(|| path.rsplit('/').next())
+		.filter(|name| !name.is_empty())
 }
 
 /// Our process id, as Core Audio's `pid_t` (an `i32`).
@@ -635,4 +670,20 @@ fn settable(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> bool
 		AudioObjectIsPropertySettable(object, NonNull::from(address), NonNull::from(&mut settable))
 	};
 	status == 0 && settable != 0
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_holder_is_named_after_its_app() {
+		let plex = "/Applications/Plex.app/Contents/MacOS/Plex";
+		assert_eq!(app_name(plex), Some("Plex"));
+		let helper =
+			"/Applications/Some Player.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper";
+		assert_eq!(app_name(helper), Some("Some Player"));
+		assert_eq!(app_name("/usr/local/bin/mpv"), Some("mpv"));
+		assert_eq!(app_name(""), None);
+	}
 }

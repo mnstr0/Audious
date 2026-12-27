@@ -246,6 +246,31 @@ pub fn holder(card_index: u32, device: u32) -> Option<Holder> {
 	Some(Holder { pid, name })
 }
 
+/// The error naming the program that holds a card: `output` (card index and output number), or
+/// whichever output is held if that is `None`. `None` if no other program holds it, or if several
+/// outputs are held and it could be any of them.
+pub(crate) fn held_by_other(output: Option<(u32, u32)>) -> Option<Error> {
+	let mut cards = cards().ok()?;
+	if let Some(output) = output {
+		cards.retain(|card| (card.index, card.device) == output);
+	}
+	busy_card(&cards, |card| {
+		holder(card.index, card.device).filter(|holder| holder.pid != std::process::id())
+	})
+}
+
+/// The error for the only one of `cards` that `holder_of` finds a holder for.
+fn busy_card(cards: &[Card], holder_of: impl Fn(&Card) -> Option<Holder>) -> Option<Error> {
+	let held = cards
+		.iter()
+		.filter_map(|card| holder_of(card).map(|holder| (card, holder)));
+	let (card, holder) = only_one(held)?;
+	Some(Error::DeviceBusy {
+		device: card.to_string(),
+		holder: Some(holder.to_string()),
+	})
+}
+
 /// Process names of the sound servers that shared output can play through.
 const SOUND_SERVERS: [&str; 2] = ["pipewire", "pulseaudio"];
 
@@ -555,6 +580,29 @@ fn wait_free(card: &Card, timeout_ms: u64) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_busy_card_is_named_only_when_it_is_clear_which() {
+		let card = |index: u32| Card {
+			index,
+			id: format!("C{index}"),
+			name: format!("Card {index}"),
+			device: 0,
+		};
+		let mpv = || Holder {
+			pid: 42,
+			name: "mpv".into(),
+		};
+		let cards = [card(0), card(1)];
+		let busy = busy_card(&cards, |c| (c.index == 1).then(mpv)).expect("card 1 is held");
+		assert!(
+			busy.to_string()
+				.starts_with("Card 1 (hw:CARD=1,DEV=0) is in use by mpv (pid 42)."),
+			"{busy}"
+		);
+		assert!(busy_card(&cards, |_| None).is_none());
+		assert!(busy_card(&cards, |_| Some(mpv())).is_none(), "either one");
+	}
 
 	const CARDS: &str = " 0 [NVidia         ]: HDA-Intel - HDA NVidia
                       HDA NVidia at 0xfc080000 irq 70
