@@ -36,7 +36,7 @@
 //!   last few seconds. A band is measured against its own recent average (see [`band_height`]),
 //!   so quiet songs move as much as loud ones.
 //! - *The line of light* is the crest of that growing land, [`LINE_AHEAD`] in front of the camera.
-//!   The ridges it leaves behind still glow, and cool as they roll nearer.
+//!   It stands near the end of the land, so it moves against the sky. The ridges it leaves behind still glow, and cool as they roll nearer.
 //! - *Pulses*: each bass beat sends a wave of light from the line down the land towards the
 //!   camera (see [`CanyonScene::pulse`]).
 //!
@@ -63,7 +63,7 @@ use gpui::{
 /// How far apart the rows of ground are, front to back (world units).
 const ROW_SPACING: f32 = 1.25;
 /// How many rows are drawn, so how far the camera sees (`ROWS * ROW_SPACING` world units).
-const ROWS: usize = 72;
+const ROWS: usize = 36;
 /// How far ahead the land ends, and new rows are born (world units).
 const VIEW_DISTANCE: f32 = ROWS as f32 * ROW_SPACING;
 /// Rows nearer than this (world units) are not drawn: they would blow up to huge sizes.
@@ -155,7 +155,7 @@ const PRESENCE_DB: (f32, f32) = (-75.0, -55.0);
 const BAND_RISE: Duration = Duration::from_millis(30);
 const BAND_FALL: Duration = Duration::from_millis(180);
 /// How many rows' music is remembered. Must cover every row that is drawn.
-const BORN: usize = 32;
+const BORN: usize = 40;
 // Checked when the program is built: every row between the line and the camera has its music
 // remembered.
 const _: () = assert!(LINE_AHEAD / ROW_SPACING + 2.0 < BORN as f32);
@@ -168,7 +168,7 @@ const NOTES: usize = 48;
 /// [`VIEW_DISTANCE`]) on, fades out fully, so new rows don't pop into view.
 const FOG_NEAR: f32 = 6.0;
 const FOG_DENSITY: f32 = 0.013;
-const FOG_FULL: f32 = 0.55;
+const FOG_FULL: f32 = 0.75;
 /// The mist on low ground, building up with distance in the same way, up to `MIST`.
 const MIST_NEAR: f32 = 8.0;
 const MIST_DENSITY: f32 = 0.03;
@@ -191,11 +191,13 @@ const SLOPE_REACH: (f32, f32) = (20.0, 40.0);
 /// Changes in shading smaller than this are smoothed over, so a row needs only a few shapes.
 const SLOPE_DETAIL: f32 = 0.15;
 /// Rows farther than this (world units) are mostly fog, so two colors are enough for them.
-const PLAIN_BEYOND: f32 = 45.0;
+const PLAIN_BEYOND: f32 = LINE_AHEAD;
 /// How far each row reaches under the nearer one at least (pixels, see [`ribbon_foot`]).
 const FOOT_SPARE: f32 = 3.0;
-/// How far ahead of the camera the line of light stands (world units).
-const LINE_AHEAD: f32 = 30.0;
+/// How far ahead of the camera the line of light stands (world units): close to the end of the
+/// land, so it is the skyline, with only the sky behind it. Any farther, and the hills in front
+/// would hide most of it.
+const LINE_AHEAD: f32 = 40.0;
 /// The music's bands spread across this many times the valley's half-width, so each is wide
 /// enough to make a hill.
 const MUSIC_SPREAD: f32 = 1.5;
@@ -206,11 +208,11 @@ const LINE_STROKES: [(f32, f32); 4] = [(16.0, 0.05), (9.0, 0.09), (4.5, 0.2), (1
 const LINE_AT_REST: f32 = 0.35;
 /// How far past the line a fresh ridge has cooled (world units), and how visible it is at first,
 /// with the music at its loudest.
-const COOLED: f32 = 15.0;
+const COOLED: f32 = 20.0;
 const FRESH_ALPHA: f32 = 0.6;
 /// How fast a pulse of light runs from the line towards the camera (world units per second), and
 /// how much of it is left when it arrives.
-const PULSE_SPEED: f32 = 48.0;
+const PULSE_SPEED: f32 = 64.0;
 const PULSE_LEFT: f32 = 0.55;
 /// How far beyond the line a pulse shines (world units).
 const PULSE_BEYOND: f32 = 10.0;
@@ -689,7 +691,7 @@ impl Framing {
 		Framing {
 			focal,
 			focal_up: focal * zoomed_out.powf(TALL_LAND),
-			camera: land.camera * zoomed_out.powf(TALL_CAMERA),
+			camera: land.camera_height() * zoomed_out.powf(TALL_CAMERA),
 			horizon: lerp(land.horizon, land.horizon.min(TALL_HORIZON), tall),
 		}
 	}
@@ -1629,7 +1631,8 @@ mod tests {
 			for step in 1..(1.1 * JOURNEY) as usize {
 				let land = tour.leg(step as f32).land();
 				assert!((land.walls - last.walls).abs() < 0.25, "jump at {step}");
-				assert!((land.camera - last.camera).abs() < 0.1, "jump at {step}");
+				let climb = land.camera_height() - last.camera_height();
+				assert!(climb.abs() < 0.3, "jump at {step}: {climb}");
 				last = land;
 			}
 		}
@@ -1825,6 +1828,34 @@ mod tests {
 	}
 
 	#[test]
+	fn the_line_stands_against_the_sky() {
+		// In half a minute of music, no land beyond the line rises noticeably above it.
+		let bounds = band(1190.0, 747.0);
+		let mut scene = CanyonScene::default();
+		let mut cache = GroundCache::default();
+		let (mut behind, mut places) = (0, 0);
+		for _ in 0..60 {
+			let half_second = Duration::from_millis(500);
+			scene.advance(half_second, Transport::Playing, 0.6, &steady(-20.0));
+			let camera = Camera::new(scene.distance, scene.tour, bounds);
+			cache.start_frame(row_at(camera.z + NEAR_CLIP) + 1, 1);
+			let rows = rows_in_view(&scene, &camera, &mut cache);
+			let line = rows
+				.iter()
+				.position(|row| row.crest == Crest::Line)
+				.expect("the line is always drawn");
+			for x in (0..1190).step_by(10).map(|x| x as f32) {
+				let height = y_at(&rows[line].points, x);
+				let hill = |row: &Row| y_at(&row.points, x) < height - 1.0 && fog(row.ahead) < 0.9;
+				places += 1;
+				behind += usize::from(rows[line + 1..].iter().any(hill));
+			}
+		}
+		let share = behind as f32 / places as f32;
+		assert!(share < 0.1, "land behind {share} of the line");
+	}
+
+	#[test]
 	fn ridges_cool_as_they_leave_the_line() {
 		assert_eq!(freshness(LINE_AHEAD), 1.0);
 		assert!(freshness(LINE_AHEAD - 5.0) > freshness(LINE_AHEAD - 10.0));
@@ -1932,7 +1963,7 @@ mod tests {
 				let middle = valley_centre(z + STEER_AHEAD);
 				for ahead in [0.0, 5.0, 10.0] {
 					let below = ground_height(middle, z + ahead, &even(1.0), &scene.land);
-					let clear = scene.land.camera - below;
+					let clear = scene.land.camera_height() - below;
 					assert!(clear > 1.0, "scene {number}: {clear} clear at {z}");
 				}
 			}
@@ -1961,13 +1992,34 @@ mod tests {
 	}
 
 	#[test]
+	fn the_camera_flies_level_with_the_rim_of_a_canyon() {
+		for (number, scene) in SCENES.iter().enumerate() {
+			let land = scene.land;
+			if land.walls <= land.half_width {
+				// An open valley keeps its own camera, which is above its low walls already.
+				assert_eq!(land.camera_height(), land.camera, "scene {number}");
+				continue;
+			}
+			// The usual height of the top of the walls along the canyon, in steady music.
+			let tops = (0..400).map(|step| {
+				let z = step as f32 * 1.5;
+				let side = if step % 2 == 0 { -1.0 } else { 1.0 };
+				let x = valley_centre(z) + side * 1.4 * land.half_width;
+				ground_height(x, z, &even(0.5), &land) / 400.0
+			});
+			let above = land.camera_height() / tops.sum::<f32>();
+			assert!((1.0..1.2).contains(&above), "scene {number}: {above}");
+		}
+	}
+
+	#[test]
 	fn a_wide_band_uses_the_scenes_own_camera() {
 		for scene in &SCENES {
 			for (width, height) in [(1920.0, 1080.0), (800.0, 200.0), (1000.0, 800.0)] {
 				let framing = Framing::new(width, height, &scene.land);
 				let focal = height / 2.0 / TAN_HALF_VIEW;
 				assert_eq!((framing.focal, framing.focal_up), (focal, focal));
-				assert_eq!(framing.camera, scene.land.camera);
+				assert_eq!(framing.camera, scene.land.camera_height());
 				assert_eq!(framing.horizon, scene.land.horizon);
 			}
 		}
@@ -1992,7 +2044,7 @@ mod tests {
 				(0.35..0.7).contains(&line),
 				"scene {number}: line at {line}"
 			);
-			assert!(framing.camera >= scene.land.camera);
+			assert!(framing.camera >= scene.land.camera_height());
 		}
 	}
 

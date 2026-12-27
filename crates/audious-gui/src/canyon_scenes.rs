@@ -75,7 +75,8 @@ pub struct Land {
 	/// How high the hills reach above and below their middle (world units, before the music's
 	/// swell).
 	pub hills: f32,
-	/// The camera's height above the valley floor (world units).
+	/// The camera's height above the valley floor (world units), unless the walls are so high that
+	/// it flies higher (see [`Land::camera_height`]).
 	pub camera: f32,
 	/// How far down the band the horizon is (a share of its height): the higher the horizon, the
 	/// further down the camera seems to look.
@@ -96,6 +97,13 @@ impl Land {
 			horizon: lerp(self.horizon, other.horizon, share),
 			side: lerp(self.side, other.side, share),
 		}
+	}
+
+	/// How high the camera flies above the valley floor (world units): in a deep canyon, about
+	/// level with the rim of its walls. (Most of the rim is a little lower than `walls`, the
+	/// highest they get, but the music lifts it.)
+	pub fn camera_height(self) -> f32 {
+		self.camera.max(self.walls)
 	}
 
 	/// The height of the highest walls with quiet hills on top (world units), where the ground
