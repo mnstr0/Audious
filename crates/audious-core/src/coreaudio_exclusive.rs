@@ -32,7 +32,7 @@ use objc2_core_audio::{
 	AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectHasProperty,
 	AudioObjectID, AudioObjectIsPropertySettable, AudioObjectPropertyAddress,
 	AudioObjectSetPropertyData, AudioStreamRangedDescription, kAudioDevicePropertyDeviceUID,
-	kAudioDevicePropertyHogMode, kAudioDevicePropertyNominalSampleRate,
+	kAudioDevicePropertyHogMode, kAudioDevicePropertyMute, kAudioDevicePropertyNominalSampleRate,
 	kAudioDevicePropertyStreams, kAudioDevicePropertyVolumeScalar, kAudioHardwarePropertyDevices,
 	kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
 	kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
@@ -402,6 +402,10 @@ fn same_format(a: &AudioStreamBasicDescription, b: &AudioStreamBasicDescription)
 /// The device's own volume control, held for an exclusive-mode session. Dropping it puts the
 /// control back to how it was found. Works like `hw_volume.rs` on Linux, but Core Audio's
 /// volume is already a 0 to 1 scale that sounds even, as the menu bar's slider uses it.
+///
+/// Many devices also have a mute switch, separate from the level. While we hold the device in hog
+/// mode nothing else can turn it off, not even the Mac's volume keys, so raising the volume here
+/// has to.
 pub struct DeviceVolume {
 	device: AudioObjectID,
 	/// The channels the control is on: `0` for one control over all of them, otherwise one
@@ -409,6 +413,9 @@ pub struct DeviceVolume {
 	elements: Vec<u32>,
 	/// The level of each element when we found it, to put back.
 	saved: Vec<(u32, f32)>,
+	/// The channels a mute switch is on (none if the device has no such switch), numbered as in
+	/// `elements`, and whether each was muted when we found it, to put back.
+	saved_mutes: Vec<(u32, bool)>,
 }
 
 impl DeviceVolume {
@@ -425,23 +432,61 @@ impl DeviceVolume {
 			.iter()
 			.filter_map(|&e| Some((e, get_value(device, &volume_address(e)).ok()?)))
 			.collect();
+		let saved_mutes = settable_elements(device, kAudioDevicePropertyMute)
+			.into_iter()
+			.filter_map(|e| Some((e, is_muted(device, e)?)))
+			.collect();
 		log::info!("{device_id}: volume slider drives the device's own volume");
 		Some(Self {
 			device,
 			elements,
 			saved,
+			saved_mutes,
 		})
 	}
 
-	/// The control's level now, from 0.0 to 1.0.
+	/// The control's level now, from 0.0 to 1.0: 0.0 if the device is muted.
 	pub fn level(&self) -> Option<f32> {
+		if self.muted() {
+			return Some(0.0);
+		}
 		let first = *self.elements.first()?;
 		get_value(self.device, &volume_address(first)).ok()
 	}
 
-	/// Move the control to `volume` (0.0 to 1.0). Returns the gain software still has to apply:
-	/// none if the control took it, all of it if it failed.
+	/// Move the control to `volume` (0.0 to 1.0), unmuting the device if that is above 0. Returns
+	/// the gain software still has to apply: none if the control took it, all of it if it failed.
 	pub fn set(&self, volume: f32) -> f32 {
+		let mut ok = self.set_level(volume);
+		if volume > 0.0 && self.muted() {
+			self.set_mutes(|_| false);
+			// The level went first, so unmuting can't be louder than asked. Set it again in case
+			// the device ignores its level while muted.
+			ok = self.set_level(volume);
+		}
+		if ok { 1.0 } else { volume }
+	}
+
+	/// Whether any channel of the device is muted.
+	fn muted(&self) -> bool {
+		self.saved_mutes
+			.iter()
+			.any(|&(element, _)| is_muted(self.device, element) == Some(true))
+	}
+
+	/// Mute or unmute each channel, as `mute` says for whether it was muted when we found it.
+	fn set_mutes(&self, mute: impl Fn(bool) -> bool) {
+		for &(element, was_muted) in &self.saved_mutes {
+			let mut value = u32::from(mute(was_muted));
+			let mute_address = output_address(kAudioDevicePropertyMute, element);
+			if let Err(status) = set_value(self.device, &mute_address, &mut value) {
+				log::warn!("setting the device's mute failed (Core Audio error {status})");
+			}
+		}
+	}
+
+	/// Move every channel's level to `volume`. Returns whether that worked.
+	fn set_level(&self, volume: f32) -> bool {
 		let mut ok = true;
 		for &element in &self.elements {
 			let mut level = volume;
@@ -450,34 +495,53 @@ impl DeviceVolume {
 				ok = false;
 			}
 		}
-		if ok { 1.0 } else { volume }
+		ok
 	}
 }
 
 impl Drop for DeviceVolume {
 	fn drop(&mut self) {
+		// Muting goes before the level and unmuting after it, so putting them back is never
+		// louder than either was.
+		self.set_mutes(|was_muted| was_muted || self.muted());
 		for &(element, level) in &self.saved {
 			let mut level = level;
 			let _ = set_value(self.device, &volume_address(element), &mut level);
 		}
+		self.set_mutes(|was_muted| was_muted);
 	}
 }
 
 /// The channels of `device` that have a volume we can set: the main control if there is one,
 /// otherwise the left and right channels.
 fn volume_elements(device: AudioObjectID) -> Vec<u32> {
-	if settable(device, &volume_address(kAudioObjectPropertyElementMain)) {
+	settable_elements(device, kAudioDevicePropertyVolumeScalar)
+}
+
+/// The channels of `device` whose output property `selector` we can set, as for
+/// [`volume_elements`].
+fn settable_elements(device: AudioObjectID, selector: u32) -> Vec<u32> {
+	let can_set = |element: u32| settable(device, &output_address(selector, element));
+	if can_set(kAudioObjectPropertyElementMain) {
 		return vec![kAudioObjectPropertyElementMain];
 	}
-	[1, 2]
-		.into_iter()
-		.filter(|&e| settable(device, &volume_address(e)))
-		.collect()
+	[1, 2].into_iter().filter(|&e| can_set(e)).collect()
+}
+
+/// Whether channel `element` of `device` is muted, or `None` if it can't tell.
+fn is_muted(device: AudioObjectID, element: u32) -> Option<bool> {
+	let muted: u32 = get_value(device, &output_address(kAudioDevicePropertyMute, element)).ok()?;
+	Some(muted != 0)
 }
 
 fn volume_address(element: u32) -> AudioObjectPropertyAddress {
+	output_address(kAudioDevicePropertyVolumeScalar, element)
+}
+
+/// The address of an output property of one channel of a device.
+fn output_address(selector: u32, element: u32) -> AudioObjectPropertyAddress {
 	AudioObjectPropertyAddress {
-		mSelector: kAudioDevicePropertyVolumeScalar,
+		mSelector: selector,
 		mScope: kAudioObjectPropertyScopeOutput,
 		mElement: element,
 	}
@@ -680,6 +744,35 @@ fn settable(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> bool
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// Changes the volume of a real device for a moment, but plays nothing. Name the device:
+	/// `AUDIOUS_TEST_CARD=macbook cargo test -p audious-core --lib -- --ignored muted_device`
+	#[test]
+	#[ignore = "needs an output device with a mute switch, named in AUDIOUS_TEST_CARD"]
+	fn raising_the_volume_unmutes_a_muted_device() {
+		let Ok(selector) = std::env::var("AUDIOUS_TEST_CARD") else {
+			eprintln!("skipping: set AUDIOUS_TEST_CARD");
+			return;
+		};
+		let card = resolve_card(&selector).expect("the device");
+		let hog = Hog::acquire(&card).expect("exclusive access");
+		// Dropped last, so it puts everything back as it was before the test.
+		let before = DeviceVolume::open(&card.device_id()).expect("a volume control");
+		assert!(!before.saved_mutes.is_empty(), "no mute switch");
+		before.set_mutes(|_| true);
+
+		let volume = DeviceVolume::open(&card.device_id()).expect("a volume control");
+		assert_eq!(volume.level(), Some(0.0), "muted counts as 0");
+		assert_eq!(volume.set(0.25), 1.0, "software has nothing left to do");
+		assert!(!volume.muted());
+		let level = volume.level().expect("a level");
+		assert!((level - 0.25).abs() < 0.05, "{level}");
+
+		drop(volume);
+		assert!(before.muted(), "muted again, as it was found");
+		drop(before);
+		drop(hog);
+	}
 
 	#[test]
 	fn a_holder_is_named_after_its_app() {
