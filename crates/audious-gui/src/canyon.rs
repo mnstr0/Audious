@@ -1992,7 +1992,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_camera_flies_level_with_the_rim_of_a_canyon() {
+	fn the_camera_flies_just_above_the_rim_of_a_canyon() {
 		for (number, scene) in SCENES.iter().enumerate() {
 			let land = scene.land;
 			if land.walls <= land.half_width {
@@ -2008,7 +2008,7 @@ mod tests {
 				ground_height(x, z, &even(0.5), &land) / 400.0
 			});
 			let above = land.camera_height() / tops.sum::<f32>();
-			assert!((1.0..1.2).contains(&above), "scene {number}: {above}");
+			assert!((1.15..1.4).contains(&above), "scene {number}: {above}");
 		}
 	}
 
