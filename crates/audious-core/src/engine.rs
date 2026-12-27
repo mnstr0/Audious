@@ -82,6 +82,45 @@ fn hold_card(card: Option<&Card>, events: &Sender<Event>) -> Option<CardHold> {
 	}
 }
 
+/// The card, as named in the settings, behind the output device with the id `device` (`None`: the
+/// system's default), so exclusive mode can take over the device in use.
+///
+/// `None` if that isn't known. On Linux that is the usual case: the music goes to the sound
+/// server, which doesn't say which card it plays on.
+pub fn card_of_device(device: Option<&str>) -> Option<String> {
+	#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+	{
+		use cpal::traits::DeviceTrait;
+		let id = match device {
+			Some(id) => id.to_string(),
+			None => output::find_device(None).ok()?.id().ok()?.to_string(),
+		};
+		let cards = card_api::cards().ok()?;
+		let card = cards.iter().find(|card| card.device_id() == id)?;
+		Some(card.selector())
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+	{
+		let _ = device;
+		None
+	}
+}
+
+/// The id of the output device that plays to `card` (named as in the settings) in shared mode, so
+/// leaving exclusive mode can stay on it. `None` on Linux, where shared output goes to the sound
+/// server and not to a card.
+pub fn shared_device_of_card(card: &str) -> Option<String> {
+	#[cfg(any(target_os = "macos", target_os = "windows"))]
+	{
+		card_api::resolve_card(card).ok().map(|c| c.device_id())
+	}
+	#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+	{
+		let _ = card;
+		None
+	}
+}
+
 /// Requests sent to the engine.
 #[derive(Debug, Clone)]
 pub enum Command {

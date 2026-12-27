@@ -70,7 +70,7 @@ use crate::state::{
 use crate::visualizer::VisualizerPanel;
 use audious_library::export;
 use audious_library::import::{self, ImportedPlaylist};
-use audious_library::settings::{LeftPanel, Repeat};
+use audious_library::settings::{LeftPanel, Repeat, Settings};
 
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
@@ -2689,21 +2689,28 @@ impl Workspace {
 		.detach();
 	}
 
-	/// Switch between shared and exclusive output. The first time, ask which card.
+	/// Switch between shared and exclusive output, staying on the device in use where the system
+	/// tells which one that is. If no card is known yet, ask which.
 	fn toggle_exclusive(
 		&mut self,
 		_: &ToggleExclusive,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		if self.state.read(cx).settings.exclusive_card.is_none() {
-			self.open_palette(Mode::ExclusiveCard, window, cx);
-			return;
-		}
-		update_state(&self.state, cx, |s| {
-			s.settings.exclusive = !s.settings.exclusive
+		let settings = &self.state.read(cx).settings;
+		let card_in_use = if settings.exclusive {
+			None
+		} else {
+			audious_core::card_of_device(settings.output_device.as_deref())
+		};
+		let toggled = update_state(&self.state, cx, |s| {
+			s.settings.toggle_exclusive(card_in_use)
 		});
-		self.restart_engine(window, cx);
+		if toggled {
+			self.restart_engine(window, cx);
+		} else {
+			self.open_palette(Mode::ExclusiveCard, window, cx);
+		}
 	}
 
 	/// Close the status bar's output device menu if it is open; otherwise open it.
@@ -2715,20 +2722,22 @@ impl Workspace {
 		}
 	}
 
-	/// Open the status bar's menu of output devices. They are listed anew each time, so a device
-	/// that was just connected shows up, and on a background thread, because asking the sound
-	/// system can be slow.
+	/// Open the status bar's menu of output devices, or in exclusive mode, of sound cards. They
+	/// are listed anew each time, so a device that was just connected shows up, and on a
+	/// background thread, because asking the sound system can be slow.
 	fn open_output_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		let list = cx
-			.background_executor()
-			.spawn(async { audious_core::output::list_devices() });
+		let exclusive = self.state.read(cx).settings.exclusive;
+		let list = cx.background_executor().spawn(async move {
+			if exclusive {
+				return Ok(exclusive_choices(crate::palette::sound_cards()));
+			}
+			audious_core::output::list_devices()
+				.map(|devices| shared_choices(devices.into_iter().map(|d| (d.id, d.name))))
+		});
 		self.output_menu_loading = Some(cx.spawn_in(window, async move |this, cx| {
-			let devices = list.await;
-			let _ = this.update_in(cx, |this, window, cx| match devices {
-				Ok(devices) => {
-					let devices = devices.into_iter().map(|d| (d.id, d.name)).collect();
-					this.show_output_menu(devices, window, cx);
-				}
+			let choices = list.await;
+			let _ = this.update_in(cx, |this, window, cx| match choices {
+				Ok(choices) => this.show_output_menu(choices, window, cx),
 				Err(e) => {
 					let message = format!("Couldn't list the output devices: {e}");
 					window.push_notification(Notification::error(message), cx);
@@ -2737,19 +2746,15 @@ impl Workspace {
 		}));
 	}
 
-	/// Show the output device menu for `devices`, given as `(id, name)`.
+	/// Show the output device menu with `choices`, the one in use ticked.
 	fn show_output_menu(
 		&mut self,
-		devices: Vec<(String, String)>,
+		choices: Vec<OutputChoice>,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let settings = &self.state.read(cx).settings;
-		let choices = output_choices(
-			devices,
-			settings.output_device.as_deref(),
-			settings.exclusive,
-		);
+		// A copy, because the menu is built while the state can't be borrowed.
+		let settings = self.state.read(cx).settings.clone();
 		let max_height = window.viewport_size().height * 0.6;
 		let workspace = cx.entity().downgrade();
 		let menu = open_menu(false, window, cx, move |menu, _, _| {
@@ -2757,14 +2762,15 @@ impl Workspace {
 				.into_iter()
 				.fold(menu.max_height(max_height), |menu, choice| {
 					let workspace = workspace.clone();
-					let OutputChoice { id, name, current } = choice;
-					menu.item(PopupMenuItem::new(name.clone()).checked(current).on_click(
-						move |window, cx| {
-							let _ = workspace.update(cx, |this, cx| {
-								this.choose_output(id.clone(), &name, window, cx)
-							});
-						},
-					))
+					let current = choice.output.is_chosen(&settings);
+					menu.item(
+						PopupMenuItem::new(choice.name.clone())
+							.checked(current)
+							.on_click(move |window, cx| {
+								let _ = workspace
+									.update(cx, |this, cx| this.choose_output(&choice, window, cx));
+							}),
+					)
 				})
 		});
 		let closed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
@@ -2775,31 +2781,42 @@ impl Workspace {
 		cx.notify();
 	}
 
-	/// Play through the output device `id` (`None`: the system's default), carrying on where
-	/// playback was. This is shared output, so exclusive mode is switched off.
+	/// Play through the output picked in the menu, carrying on where playback was. Shared output
+	/// stays shared and exclusive stays exclusive.
 	fn choose_output(
 		&mut self,
-		id: Option<String>,
-		name: &str,
+		choice: &OutputChoice,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let settings = &self.state.read(cx).settings;
-		let unchanged = id.is_some() && settings.output_device == id && !settings.exclusive;
+		let s = self.state.read(cx);
 		// Picking the device in use changes nothing, so don't interrupt the music. Two cases do
 		// start over: the engine couldn't start (this is how to retry), and the system's default,
 		// which may be another device by now.
-		if unchanged && self.state.read(cx).has_player() {
+		let may_have_changed = choice.output == Output::Device(None);
+		if choice.output.is_chosen(&s.settings) && !may_have_changed && s.has_player() {
 			return;
 		}
-		update_state(&self.state, cx, |s| {
-			s.settings.output_device = id;
-			s.settings.exclusive = false;
-		});
-		self.replace_engine(cx);
-		// If it failed, the error notification explains why.
-		if self.state.read(cx).has_player() {
-			window.push_notification(Notification::info(format!("Output: {name}")), cx);
+		match &choice.output {
+			Output::Device(id) => {
+				update_state(&self.state, cx, |s| {
+					s.settings.output_device = id.clone();
+					s.settings.exclusive = false;
+				});
+				self.replace_engine(cx);
+				// If it failed, the error notification explains why.
+				if self.state.read(cx).has_player() {
+					let note = format!("Output: {}", choice.name);
+					window.push_notification(Notification::info(note), cx);
+				}
+			}
+			Output::ExclusiveCard(card) => {
+				let shared = audious_core::shared_device_of_card(card);
+				update_state(&self.state, cx, |s| {
+					s.settings.choose_exclusive_card(card.clone(), shared)
+				});
+				self.restart_engine(window, cx);
+			}
 		}
 	}
 
@@ -3663,30 +3680,52 @@ fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 	}
 }
 
+/// Where an entry of the status bar's output device menu plays.
+#[derive(Debug, PartialEq)]
+enum Output {
+	/// Shared, through the device with this id, or the system's default if `None`.
+	Device(Option<String>),
+	/// Exclusively, to the sound card with this id.
+	ExclusiveCard(String),
+}
+
+impl Output {
+	/// Whether this is the output chosen in `settings`, so it gets the tick.
+	fn is_chosen(&self, settings: &Settings) -> bool {
+		match self {
+			Output::Device(id) => !settings.exclusive && *id == settings.output_device,
+			Output::ExclusiveCard(id) => {
+				settings.exclusive && Some(id) == settings.exclusive_card.as_ref()
+			}
+		}
+	}
+}
+
 /// One entry of the status bar's output device menu.
 #[derive(Debug, PartialEq)]
 struct OutputChoice {
-	/// The device's id, or `None` for the system's default.
-	id: Option<String>,
+	output: Output,
 	name: String,
-	/// Whether it is the one in use, so it gets the tick.
-	current: bool,
 }
 
-/// The output device menu's entries: the system's default, then `devices` (`(id, name)`).
-/// `chosen` is the device in the settings. Exclusive mode plays to a card of its own instead,
-/// so then nothing is ticked.
-fn output_choices(
-	devices: Vec<(String, String)>,
-	chosen: Option<&str>,
-	exclusive: bool,
-) -> Vec<OutputChoice> {
+/// The menu's entries for shared output: the system's default, then `devices` (`(id, name)`).
+fn shared_choices(devices: impl Iterator<Item = (String, String)>) -> Vec<OutputChoice> {
 	std::iter::once((None, "System default".to_string()))
-		.chain(devices.into_iter().map(|(id, name)| (Some(id), name)))
+		.chain(devices.map(|(id, name)| (Some(id), name)))
 		.map(|(id, name)| OutputChoice {
-			current: !exclusive && id.as_deref() == chosen,
-			id,
+			output: Output::Device(id),
 			name,
+		})
+		.collect()
+}
+
+/// The menu's entries in exclusive mode: the sound `cards` (`(id, name)`).
+fn exclusive_choices(cards: Vec<(String, String)>) -> Vec<OutputChoice> {
+	cards
+		.into_iter()
+		.map(|(id, name)| OutputChoice {
+			name: crate::palette::card_label(&id, &name, " "),
+			output: Output::ExclusiveCard(id),
 		})
 		.collect()
 }
@@ -3695,30 +3734,42 @@ fn output_choices(
 mod tests {
 	use super::*;
 
-	/// The names of the ticked entries in an output menu listing two devices.
-	fn ticked(chosen: Option<&str>, exclusive: bool) -> Vec<String> {
+	/// The ids of the ticked entries in the output menu for `settings`, listing two devices.
+	fn ticked(settings: &Settings) -> Vec<Output> {
 		let devices = vec![
-			("id:mac".to_string(), "MacBook Speakers".to_string()),
-			("id:jbl".to_string(), "JBL".to_string()),
+			("mac".to_string(), "MacBook Speakers".to_string()),
+			("jbl".to_string(), "JBL".to_string()),
 		];
-		let choices = output_choices(devices, chosen, exclusive);
-		assert_eq!(choices.len(), 3);
-		assert_eq!(choices[0].id, None);
-		let ticked = choices.into_iter().filter(|c| c.current);
-		ticked.map(|c| c.name).collect()
+		let choices = if settings.exclusive {
+			exclusive_choices(devices)
+		} else {
+			shared_choices(devices.into_iter())
+		};
+		let outputs = choices.into_iter().map(|choice| choice.output);
+		outputs
+			.filter(|output| output.is_chosen(settings))
+			.collect()
 	}
 
 	#[test]
 	fn output_menu_ticks_the_device_in_use() {
-		assert_eq!(ticked(None, false), ["System default"]);
-		assert_eq!(ticked(Some("id:jbl"), false), ["JBL"]);
+		let mut settings = Settings::default();
+		assert_eq!(ticked(&settings), [Output::Device(None)]);
+		settings.output_device = Some("jbl".into());
+		assert_eq!(ticked(&settings), [Output::Device(Some("jbl".into()))]);
+		settings.output_device = Some("unplugged".into());
+		assert_eq!(ticked(&settings), []);
 	}
 
 	#[test]
-	fn output_menu_ticks_nothing_in_exclusive_mode_or_for_a_missing_device() {
-		assert!(ticked(Some("id:jbl"), true).is_empty());
-		assert!(ticked(None, true).is_empty());
-		assert!(ticked(Some("id:unplugged"), false).is_empty());
+	fn output_menu_offers_and_ticks_cards_in_exclusive_mode() {
+		let settings = Settings {
+			output_device: Some("jbl".into()),
+			exclusive_card: Some("mac".into()),
+			exclusive: true,
+			..Default::default()
+		};
+		assert_eq!(ticked(&settings), [Output::ExclusiveCard("mac".into())]);
 	}
 
 	#[test]

@@ -480,6 +480,30 @@ pub fn clamp_dim_strength(value: f32) -> f32 {
 }
 
 impl Settings {
+	/// Turn exclusive mode on or off. Turning it on takes over `card_in_use`, the sound card
+	/// shared output plays on, or the card used last time if that isn't known. Returns false,
+	/// changing nothing, if there is no card to use.
+	pub fn toggle_exclusive(&mut self, card_in_use: Option<String>) -> bool {
+		if !self.exclusive {
+			let Some(card) = card_in_use.or_else(|| self.exclusive_card.take()) else {
+				return false;
+			};
+			self.exclusive_card = Some(card);
+		}
+		self.exclusive = !self.exclusive;
+		true
+	}
+
+	/// Play to `card` in exclusive mode. `shared_device` is the same card as an output device, if
+	/// it has one; shared output then uses it too, so leaving exclusive mode stays on this card.
+	pub fn choose_exclusive_card(&mut self, card: String, shared_device: Option<String>) {
+		self.exclusive_card = Some(card);
+		self.exclusive = true;
+		if shared_device.is_some() {
+			self.output_device = shared_device;
+		}
+	}
+
 	/// The dimming strength to use: `dim_intensity` kept within its range.
 	pub fn dim_strength(&self) -> f32 {
 		clamp_dim_strength(self.dim_intensity)
@@ -883,6 +907,47 @@ impl Settings {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn exclusive_mode_takes_over_the_card_in_use() {
+		let mut s = Settings {
+			output_device: Some("coreaudio:EarPods".into()),
+			exclusive_card: Some("Speakers".into()),
+			..Default::default()
+		};
+		assert!(s.toggle_exclusive(Some("EarPods".into())));
+		assert!(s.exclusive);
+		assert_eq!(s.exclusive_card.as_deref(), Some("EarPods"));
+		// Turning it off keeps both choices.
+		assert!(s.toggle_exclusive(None));
+		assert!(!s.exclusive);
+		assert_eq!(s.exclusive_card.as_deref(), Some("EarPods"));
+		assert_eq!(s.output_device.as_deref(), Some("coreaudio:EarPods"));
+	}
+
+	#[test]
+	fn exclusive_mode_uses_the_last_card_when_the_one_in_use_is_unknown() {
+		let mut s = Settings::default();
+		assert!(!s.toggle_exclusive(None), "no card yet: ask");
+		assert!(!s.exclusive);
+		s.exclusive_card = Some("USB".into());
+		assert!(s.toggle_exclusive(None));
+		assert!(s.exclusive);
+		assert_eq!(s.exclusive_card.as_deref(), Some("USB"));
+	}
+
+	#[test]
+	fn choosing_an_exclusive_card_moves_shared_output_only_where_it_can() {
+		let mut s = Settings::default();
+		s.choose_exclusive_card("EarPods".into(), Some("coreaudio:EarPods".into()));
+		assert!(s.exclusive);
+		assert_eq!(s.output_device.as_deref(), Some("coreaudio:EarPods"));
+		// Linux: shared output stays with the sound server.
+		let mut s = Settings::default();
+		s.choose_exclusive_card("USB".into(), None);
+		assert_eq!(s.exclusive_card.as_deref(), Some("USB"));
+		assert_eq!(s.output_device, None);
+	}
 
 	#[test]
 	fn lines_options_are_on_by_default_and_in_older_files() {

@@ -416,8 +416,8 @@ impl Palette {
 				{
 					let id = id.clone();
 					self.state.update(cx, |s, _| {
-						s.settings.exclusive_card = Some(id);
-						s.settings.exclusive = true;
+						let shared = audious_core::shared_device_of_card(&id);
+						s.settings.choose_exclusive_card(id, shared);
 					});
 					// The workspace rebuilds the engine with the new output.
 					cx.emit(PaletteEvent::Run(Box::new(ApplyOutputSettings)));

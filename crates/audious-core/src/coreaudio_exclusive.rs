@@ -69,6 +69,11 @@ impl Card {
 		format!("{CPAL_PREFIX}{}", self.uid)
 	}
 
+	/// The text that names this device in the settings and for [`resolve_card`].
+	pub fn selector(&self) -> String {
+		self.uid.clone()
+	}
+
 	/// This same device, after it was unplugged and plugged back in. Never settles for another
 	/// one, unlike [`resolve_card`].
 	pub fn find_again(&self) -> Result<Self> {

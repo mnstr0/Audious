@@ -1169,16 +1169,27 @@ fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
 				card.unwrap_or_default().into()
 			},
 			move |id, cx| {
-				update_state(&write.state, cx, |s| {
-					s.settings.exclusive_card = Some(id.to_string())
-				});
 				// Only matters right now if exclusive output is in use.
 				if write.state.read(cx).settings.exclusive {
+					let shared = audious_core::shared_device_of_card(&id);
+					update_state(&write.state, cx, |s| {
+						s.settings.choose_exclusive_card(id.to_string(), shared)
+					});
 					restart_engine_later(&write, cx);
+				} else {
+					update_state(&write.state, cx, |s| {
+						s.settings.exclusive_card = Some(id.to_string())
+					});
 				}
 			},
 		),
 	)
+	.description(if cfg!(target_os = "linux") {
+		"The card exclusive output plays on."
+	} else {
+		"The device exclusive output plays on. Switching exclusive output on changes this to the \
+		 device you're listening on."
+	})
 }
 
 /// "Fixed volume" for the sound card chosen above, remembered per card (see
