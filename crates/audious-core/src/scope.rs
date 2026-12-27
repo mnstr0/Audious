@@ -1,7 +1,7 @@
 //! A small window onto the audio being played, for visualizers.
 //!
 //! The real-time output callback copies every frame it plays into a [`Scope`] (mixed down to
-//! mono), and the UI reads the newest samples whenever it draws. Both sides only use atomics:
+//! mono, with the difference between left and right beside it), and the UI reads the newest samples whenever it draws. Both sides only use atomics:
 //! the callback never waits for the UI and never allocates, so the visualizer cannot cause
 //! audio glitches. If the UI happens to read while the callback is writing, it may see a mix of
 //! old and new samples for one frame, which is invisible in a moving waveform.
@@ -41,6 +41,9 @@ const MAX_BLOCK_GAP_NS: u64 = 200_000_000;
 pub struct Scope {
 	/// Each sample is an `f32` stored as its raw bits, because there is no atomic `f32`.
 	samples: Box<[AtomicU32]>,
+	/// Half the difference between the left and right channel of each sample, stored the same way:
+	/// the mono sample plus this is the left channel, minus this the right.
+	sides: Box<[AtomicU32]>,
 	/// Total samples ever written. The newest sample is at `(write - 1) % SCOPE_LEN`.
 	write: AtomicUsize,
 	/// A fixed moment the times below are counted from (an `Instant` can't be stored in an
@@ -71,6 +74,7 @@ impl Scope {
 	pub fn new() -> Self {
 		Self {
 			samples: (0..SCOPE_LEN).map(|_| AtomicU32::new(0)).collect(),
+			sides: (0..SCOPE_LEN).map(|_| AtomicU32::new(0)).collect(),
 			write: AtomicUsize::new(0),
 			origin: Instant::now(),
 			last_push_ns: AtomicU64::new(0),
@@ -82,19 +86,26 @@ impl Scope {
 	}
 
 	/// Add interleaved audio with `channels` channels. Each frame is averaged to one mono
-	/// sample. A trailing partial frame is ignored.
+	/// sample; the first two channels are left and right. A trailing partial frame is ignored.
 	pub fn push(&self, samples: impl IntoIterator<Item = f32>, channels: usize) {
 		let channels = channels.max(1);
 		let start = self.write.load(Ordering::Relaxed);
 		let mut pos = start;
 		let mut sum = 0.0;
+		let mut side = 0.0;
 		let mut count = 0;
 		for sample in samples {
 			sum += sample;
+			match count {
+				0 if channels > 1 => side = sample / 2.0,
+				1 => side -= sample / 2.0,
+				_ => {}
+			}
 			count += 1;
 			if count == channels {
 				let mono = sum / channels as f32;
 				self.samples[pos % SCOPE_LEN].store(mono.to_bits(), Ordering::Relaxed);
+				self.sides[pos % SCOPE_LEN].store(side.to_bits(), Ordering::Relaxed);
 				pos = pos.wrapping_add(1);
 				sum = 0.0;
 				count = 0;
@@ -129,7 +140,7 @@ impl Scope {
 	/// copied; if `out` is longer, the rest is filled with silence.
 	pub fn snapshot(&self, out: &mut [f32]) {
 		let end = self.write.load(Ordering::Acquire);
-		self.copy_ending_at(end, out);
+		copy_ending_at(&self.samples, end, out);
 	}
 
 	/// Like [`Scope::snapshot`], but ending where the sound card has probably got to inside the
@@ -137,16 +148,20 @@ impl Scope {
 	/// waveform forward smoothly. It runs about one block (~20 ms) behind the newest samples,
 	/// which nobody can see.
 	pub fn snapshot_smoothed(&self, out: &mut [f32]) {
+		copy_ending_at(&self.samples, self.smoothed_position(out.len()), out);
+	}
+
+	/// Where a snapshot of `len` samples ends for [`Scope::snapshot_smoothed`].
+	fn smoothed_position(&self, len: usize) -> usize {
 		let write = self.write.load(Ordering::Acquire);
 		let last = self.last_push_ns.load(Ordering::Relaxed);
 		let now = self.origin.elapsed().as_nanos() as u64;
 		let elapsed = now.saturating_sub(last);
 		// Never reach back further than the samples the scope still remembers.
-		let max_lag = SCOPE_LEN - out.len().min(SCOPE_LEN);
+		let max_lag = SCOPE_LEN - len.min(SCOPE_LEN);
 		let block_len = self.block_len.load(Ordering::Relaxed).min(max_lag);
 		let interval = self.block_interval_ns.load(Ordering::Relaxed);
-		let end = smoothed_end(write, block_len, elapsed, interval);
-		self.copy_ending_at(end, out);
+		smoothed_end(write, block_len, elapsed, interval)
 	}
 
 	/// Tell the scope that the next sample pushed will be heard `delay` from now, at `sample_rate`.
@@ -172,16 +187,33 @@ impl Scope {
 	/// visualizer that needs that long to show something shows it as it is heard. Until the output
 	/// has said how long its queue is, this is [`Scope::snapshot_smoothed`].
 	pub fn snapshot_heard(&self, out: &mut [f32], lead: Duration) {
+		copy_ending_at(&self.samples, self.heard_position(out.len(), lead), out);
+	}
+
+	/// Like [`Scope::snapshot_heard`], but the left and right channels apart: the newest `len`
+	/// samples of each. With mono music the two are the same.
+	pub fn snapshot_heard_stereo(&self, len: usize, lead: Duration) -> (Vec<f32>, Vec<f32>) {
+		// One end for both, so the channels stay in step.
+		let end = self.heard_position(len, lead);
+		let (mut mono, mut sides) = (vec![0.0; len], vec![0.0; len]);
+		copy_ending_at(&self.samples, end, &mut mono);
+		copy_ending_at(&self.sides, end, &mut sides);
+		let both = mono.iter().zip(&sides);
+		both.map(|(mono, side)| (mono + side, mono - side)).unzip()
+	}
+
+	/// Where a snapshot of `len` samples ends for [`Scope::snapshot_heard`].
+	fn heard_position(&self, len: usize, lead: Duration) -> usize {
 		let rate = self.rate.load(Ordering::Relaxed);
 		if rate == 0 {
-			return self.snapshot_smoothed(out);
+			return self.smoothed_position(len);
 		}
 		let write = self.write.load(Ordering::Acquire);
 		let played_ns =
 			self.now_ns() + lead.as_nanos() as i64 - self.start_ns.load(Ordering::Relaxed);
 		let heard = ns_to_samples(played_ns, rate);
-		let oldest = write.saturating_sub(SCOPE_LEN - out.len().min(SCOPE_LEN));
-		self.copy_ending_at(heard.clamp(oldest, write), out);
+		let oldest = write.saturating_sub(SCOPE_LEN - len.min(SCOPE_LEN));
+		heard.clamp(oldest, write)
 	}
 
 	/// The time now, in nanoseconds since `origin`.
@@ -189,21 +221,9 @@ impl Scope {
 		self.origin.elapsed().as_nanos() as i64
 	}
 
-	/// Copy the samples just before position `end` into `out`, oldest first, padding with
-	/// silence past [`SCOPE_LEN`].
-	fn copy_ending_at(&self, end: usize, out: &mut [f32]) {
-		let n = out.len().min(SCOPE_LEN);
-		let start = end.wrapping_sub(n);
-		for (i, slot) in out[..n].iter_mut().enumerate() {
-			let bits = self.samples[start.wrapping_add(i) % SCOPE_LEN].load(Ordering::Relaxed);
-			*slot = f32::from_bits(bits);
-		}
-		out[n..].fill(0.0);
-	}
-
 	/// Forget everything (after a seek or stop), so old audio isn't drawn.
 	pub fn clear(&self) {
-		for sample in self.samples.iter() {
+		for sample in self.samples.iter().chain(&self.sides) {
 			sample.store(0, Ordering::Relaxed);
 		}
 		self.last_push_ns.store(0, Ordering::Relaxed);
@@ -211,6 +231,18 @@ impl Scope {
 		self.block_len.store(0, Ordering::Relaxed);
 		self.rate.store(0, Ordering::Relaxed);
 	}
+}
+
+/// Copy the samples of `ring` (one of a [`Scope`]'s) just before position `end` into `out`, oldest
+/// first, padding with silence past [`SCOPE_LEN`].
+fn copy_ending_at(ring: &[AtomicU32], end: usize, out: &mut [f32]) {
+	let n = out.len().min(SCOPE_LEN);
+	let start = end.wrapping_sub(n);
+	for (i, slot) in out[..n].iter_mut().enumerate() {
+		let bits = ring[start.wrapping_add(i) % SCOPE_LEN].load(Ordering::Relaxed);
+		*slot = f32::from_bits(bits);
+	}
+	out[n..].fill(0.0);
 }
 
 /// How long `samples` samples last at `rate` a second, in nanoseconds. (`i128` numbers are large
@@ -256,6 +288,20 @@ mod tests {
 		let mut out = [0.0; 3];
 		scope.snapshot(&mut out);
 		assert_eq!(out, [0.5, 0.5, -0.75]);
+	}
+
+	#[test]
+	fn left_and_right_can_be_read_apart() {
+		let stereo = |scope: &Scope| scope.snapshot_heard_stereo(2, Duration::ZERO);
+		let scope = Scope::new();
+		scope.push([1.0, 0.0, 0.25, -0.5], 2);
+		assert_eq!(stereo(&scope), (vec![1.0, 0.25], vec![0.0, -0.5]));
+		scope.clear();
+		assert_eq!(stereo(&scope), (vec![0.0; 2], vec![0.0; 2]));
+		// Mono music is the same on both sides.
+		let scope = Scope::new();
+		scope.push([0.5, -0.5], 1);
+		assert_eq!(stereo(&scope), (vec![0.5, -0.5], vec![0.5, -0.5]));
 	}
 
 	#[test]

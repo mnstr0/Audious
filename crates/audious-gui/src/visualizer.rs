@@ -40,7 +40,8 @@
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
 //! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
-//!   shows its spectrum (bass on the left, treble on the right) and sends a pulse of light down the
+//!   shows its spectrum (the left channel on the left, the right one on the right, treble in the
+//!   middle) and sends a pulse of light down the
 //!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
 //!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
 //! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
@@ -195,6 +196,14 @@ fn tour_number() -> u32 {
 		.duration_since(UNIX_EPOCH)
 		// Only the last digits change from one start to the next, so losing the first ones is fine.
 		.map_or(0, |since| since.as_secs() as u32)
+}
+
+/// The sample rate of the music playing now. 48 kHz is a fair guess before the engine has told us.
+fn playing_rate(state: &AppState) -> u32 {
+	state
+		.now
+		.as_ref()
+		.map_or(48_000, |now| now.output.sample_rate)
 }
 
 /// The Theme Canyon colors: the theme's band color for the sky and the low ground, its accent
@@ -732,16 +741,29 @@ impl VisualizerPanel {
 		let state = self.state.read(cx);
 		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
-				// As for Spectrum: 48 kHz is a fair guess before the engine has told us.
-				let rate = state
-					.now
-					.as_ref()
-					.map_or(48_000, |now| now.output.sample_rate);
+				let rate = playing_rate(state);
 				let mut samples = vec![0.0; window_len(rate)];
 				snapshot(&scope, &mut samples);
 				measure(&samples, rate, count)
 			}
 			_ => Vec::new(),
+		}
+	}
+
+	/// For Canyon's line of light: how loud each of [`LINE_BANDS`] frequency bands is in the left
+	/// and in the right channel, as [`Self::band_levels`] gives them, in what is heard now.
+	fn stereo_band_levels(&self, cx: &Context<Self>) -> (Vec<f32>, Vec<f32>) {
+		let state = self.state.read(cx);
+		match (state.transport, state.scope()) {
+			(Transport::Playing, Some(scope)) => {
+				let rate = playing_rate(state);
+				let (left, right) = scope.snapshot_heard_stereo(window_len(rate), PICTURE_LEAD);
+				(
+					measure(&left, rate, LINE_BANDS),
+					measure(&right, rate, LINE_BANDS),
+				)
+			}
+			_ => (Vec::new(), Vec::new()),
 		}
 	}
 
@@ -756,9 +778,9 @@ impl VisualizerPanel {
 		// What is coming out of the speakers now, so the line jumps with the beat.
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		let bands = self.band_levels(heard, CANYON_BANDS, cx);
-		let line_bands = self.band_levels(heard, LINE_BANDS, cx);
+		let (left, right) = self.stereo_band_levels(cx);
 		let flying = self.canyon.advance(elapsed, transport, music, &bands);
-		let line_moving = self.canyon.move_line(elapsed, transport, &line_bands);
+		let line_moving = self.canyon.move_line(elapsed, transport, &left, &right);
 		let moving = flying || line_moving;
 		self.last_canyon = moving.then_some(now);
 		moving

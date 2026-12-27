@@ -31,12 +31,13 @@
 //! **The music** shows in three ways:
 //! - *The land*: beyond the line it is quiet, with only its own walls and low hills, because its
 //!   music hasn't been heard yet. At the line it takes the shape of the music heard at that moment,
-//!   the bass lifting the middle and the treble the sides, and keeps that shape for good (see
+//!   the treble lifting the middle and the bass the sides, and keeps that shape for good (see
 //!   [`CanyonScene::music_in`]). So the land between the line and the camera is a record of the
 //!   last few seconds. A band is measured against its own recent average (see [`band_height`]),
 //!   so quiet songs move as much as loud ones.
 //! - *The line of light* is a spectrum analyser, drawn as one line along the crest of that growing
-//!   land: bass at the left edge of the picture, treble at the right (see
+//!   land. The left half of the picture shows the left channel and the right half the right one,
+//!   each with its bass at the picture's edge and its treble in the middle (see
 //!   [`CanyonScene::move_line`]). It is [`LINE_AHEAD`] in front of the camera, near the end of the
 //!   land, so it moves against the sky. The ridges it leaves behind still glow, and cool as they
 //!   roll nearer.
@@ -202,9 +203,9 @@ const FOOT_SPARE: f32 = 3.0;
 /// land, so it is the skyline, with only the sky behind it. Any farther, and the hills in front
 /// would hide most of it.
 const LINE_AHEAD: f32 = 40.0;
-/// How many frequency bands the line of light shows, from the left edge of the picture to the
-/// right.
-pub const LINE_BANDS: usize = 48;
+/// How many frequency bands of each channel the line of light shows, from the edge of the picture
+/// to its middle.
+pub const LINE_BANDS: usize = 32;
 /// How far a band at its loudest lifts the line above the quiet land (world units).
 const LINE_LIFT: f32 = 12.0;
 /// How much the line's peaks stand out: each band's height is raised to this power, which lowers
@@ -212,8 +213,8 @@ const LINE_LIFT: f32 = 12.0;
 const LINE_CONTRAST: f32 = 2.0;
 /// How much the highest band is turned up (decibels), and the ones below it evenly less, down to
 /// nothing for the lowest. Music has less and less power towards the treble, so without this the
-/// right side of the line would hardly move.
-const LINE_TILT_DB: f32 = 14.0;
+/// middle of the line would hardly move.
+const LINE_TILT_DB: f32 = 24.0;
 /// How far apart the line's points are, compared with the land's: closer, so narrow peaks show.
 const LINE_DETAIL: f32 = 0.5;
 /// The music's bands spread across this many times the valley's half-width, so each is wide
@@ -338,7 +339,9 @@ pub struct CanyonScene {
 	/// The same, following the music more slowly: the shape of the land growing under the line of
 	/// light, and left behind it (see [`LAND_RISE`]).
 	land_bands: Bands,
-	/// The spectrum the line of light shows, moving like the Spectrum visualizer's bars.
+	/// The spectrum the line of light shows, moving like the Spectrum visualizer's bars: the left
+	/// channel from bass to treble, then the right one from treble to bass. (One spectrum for both,
+	/// so they are turned up and down together and a louder side looks louder.)
 	line: Spectrum,
 	/// Each band's recent average loudness (decibels), or `None` before any music has been heard.
 	averages: Option<Bands>,
@@ -362,7 +365,7 @@ impl Default for CanyonScene {
 			bands: [0.0; CANYON_BANDS],
 		};
 		let mut line = Spectrum::default();
-		line.set_bar_count(LINE_BANDS);
+		line.set_bar_count(2 * LINE_BANDS);
 		CanyonScene {
 			tour: Tour::new(0),
 			distance: 0.0,
@@ -434,20 +437,25 @@ impl CanyonScene {
 			|| !settled
 	}
 
-	/// Move the line of light on by `elapsed`, with each of its [`LINE_BANDS`] bands at `band_db`
-	/// (as for [`Self::advance`]). It sinks after a stop and freezes while paused. Returns whether
+	/// Move the line of light on by `elapsed`, with the [`LINE_BANDS`] bands of the left and right
+	/// channels at `left_db` and `right_db` (as for [`Self::advance`]). It sinks after a stop and freezes while paused. Returns whether
 	/// it is still moving.
-	pub fn move_line(&mut self, elapsed: Duration, transport: Transport, band_db: &[f32]) -> bool {
+	pub fn move_line(
+		&mut self,
+		elapsed: Duration,
+		transport: Transport,
+		left_db: &[f32],
+		right_db: &[f32],
+	) -> bool {
 		match transport {
 			Transport::Paused => return false,
 			Transport::Playing => {
 				let step = LINE_TILT_DB / (LINE_BANDS - 1) as f32;
-				let tilted: Vec<f32> = band_db
-					.iter()
-					.enumerate()
-					.map(|(band, db)| db + step * band as f32)
-					.collect();
-				self.line.update(&tilted, elapsed);
+				let tilted = |(band, db): (usize, &f32)| db + step * band as f32;
+				let left = left_db.iter().enumerate().map(tilted);
+				let right = right_db.iter().enumerate().map(tilted);
+				let across: Vec<f32> = left.chain(right.rev()).collect();
+				self.line.update(&across, elapsed);
 			}
 			Transport::Stopped => self.line.update(&[], elapsed),
 		}
@@ -615,10 +623,10 @@ fn band_height(db: f32, average: f32) -> f32 {
 }
 
 /// The music's height (0 to 1) `across` the valley (0 its middle, 1 its edge or beyond) for
-/// `bands`: the bass in the middle, rising through the bands to the treble at the edge, blending
+/// `bands`: the treble in the middle, falling through the bands to the bass at the edge, blending
 /// smoothly between neighbouring bands.
 fn band_across(bands: &Bands, across: f32) -> f32 {
-	let place = across.clamp(0.0, 1.0) * (CANYON_BANDS - 1) as f32;
+	let place = (1.0 - across.clamp(0.0, 1.0)) * (CANYON_BANDS - 1) as f32;
 	let below = (place as usize).min(CANYON_BANDS - 2);
 	lerp(
 		bands[below],
@@ -673,7 +681,7 @@ fn ground_height(x: f32, z: f32, bands: &Bands, land: &Land) -> f32 {
 	let marked = LEDGES * smoothstep(0.25, 0.65, value_noise(x / 12.0 + 77.0, z / 15.0 + 2.0));
 	let walls = with_ledges(land.walls * rise * mesa * worn, marked);
 	let hills = hills(x, z);
-	// Calmer far out to the sides, where there is only treble.
+	// Calmer far out to the sides, where there is only the lowest bass.
 	let music = band_across(bands, across / MUSIC_SPREAD)
 		* (1.0 - 0.7 * smoothstep(MUSIC_SPREAD, 2.0 * MUSIC_SPREAD, across));
 	walls
@@ -1611,35 +1619,35 @@ mod tests {
 	}
 
 	#[test]
-	fn the_bass_lifts_the_middle_of_the_valley_and_the_treble_its_sides() {
+	fn the_treble_lifts_the_middle_of_the_valley_and_the_bass_its_sides() {
 		let mut bass = even(0.0);
 		bass[0] = 1.0;
 		let mut treble = even(0.0);
 		treble[CANYON_BANDS - 1] = 1.0;
-		assert_eq!(band_across(&bass, 0.0), 1.0);
-		assert_eq!(band_across(&bass, 0.5), 0.0);
-		assert_eq!(band_across(&treble, 0.0), 0.0);
-		assert_eq!(band_across(&treble, 1.0), 1.0);
+		assert_eq!(band_across(&treble, 0.0), 1.0);
+		assert_eq!(band_across(&treble, 0.5), 0.0);
+		assert_eq!(band_across(&bass, 0.0), 0.0);
+		assert_eq!(band_across(&bass, 1.0), 1.0);
 		// Louder music also makes the hills taller, and hills dip as well as rise, so the lift
 		// is measured over many rows, where they even out.
 		let land = SCENES[0].land;
 		let side = 0.6 * land.half_width;
-		let (mut middle, mut bass_side, mut left, mut right) = (0.0, 0.0, 0.0, 0.0);
+		let (mut middle, mut treble_side, mut left, mut right) = (0.0, 0.0, 0.0, 0.0);
 		for row in 0..200 {
 			let z = row as f32 * 1.7;
 			let centre = valley_centre(z);
 			let lift = |bands: &Bands, x: f32| {
 				ground_height(x, z, bands, &land) - ground_height(x, z, &even(0.0), &land)
 			};
-			middle += lift(&bass, centre) / 200.0;
-			bass_side += lift(&bass, centre - side).abs();
-			// The treble shows at the far end of the music's spread.
+			middle += lift(&treble, centre) / 200.0;
+			treble_side += lift(&treble, centre - side).abs();
+			// The bass shows at the far end of the music's spread.
 			let edge = MUSIC_SPREAD * land.half_width;
-			left += lift(&treble, centre - edge) / 200.0;
-			right += lift(&treble, centre + edge) / 200.0;
+			left += lift(&bass, centre - edge) / 200.0;
+			right += lift(&bass, centre + edge) / 200.0;
 		}
 		assert!(middle > SPECTRUM_LIFT * 0.7, "{middle}");
-		assert!(bass_side < 1e-3, "{bass_side}");
+		assert!(treble_side < 1e-3, "{treble_side}");
 		// The same on both sides of the middle.
 		assert!(left > 0.0 && right > 0.0);
 		assert!(
@@ -1856,13 +1864,19 @@ mod tests {
 	}
 
 	/// How far above the quiet land the line stands at each tenth of the picture's width, after two
-	/// seconds of music where only `band` is loud.
-	fn line_with_one_loud(band: usize) -> Vec<f32> {
-		let mut db = vec![-90.0; LINE_BANDS];
-		db[band] = -10.0;
+	/// seconds of music where only `band` of the left or the right channel is loud.
+	fn line_with_one_loud(band: usize, in_left: bool) -> Vec<f32> {
+		let silent = vec![-90.0; LINE_BANDS];
+		let mut loud = silent.clone();
+		loud[band] = -10.0;
+		let (left, right) = if in_left {
+			(loud, silent)
+		} else {
+			(silent, loud)
+		};
 		let mut scene = CanyonScene::default();
 		for _ in 0..200 {
-			scene.move_line(Duration::from_millis(10), Transport::Playing, &db);
+			scene.move_line(Duration::from_millis(10), Transport::Playing, &left, &right);
 		}
 		let camera = Camera::new(scene.distance, scene.tour, self::band(800.0, 400.0));
 		let quiet = growing_edge(&CanyonScene::default(), &camera, COLUMN_SPACING);
@@ -1874,13 +1888,15 @@ mod tests {
 	}
 
 	#[test]
-	fn the_line_shows_bass_on_the_left_and_treble_on_the_right() {
-		for (band, tenth) in [(2, 0), (LINE_BANDS / 2, 5), (LINE_BANDS - 3, 10)] {
-			let lifted = line_with_one_loud(band);
-			assert!(lifted[tenth] > 20.0, "band {band}: {lifted:?}");
-			for (other, lift) in lifted.iter().enumerate() {
-				let far = other.abs_diff(tenth) >= 4;
-				assert!(!far || *lift < 1.0, "band {band}: {lifted:?}");
+	fn the_line_shows_each_channel_on_its_side_from_bass_at_the_edge_to_treble_in_the_middle() {
+		for (band, tenth) in [(1, 0), (LINE_BANDS * 2 / 5, 2), (LINE_BANDS * 4 / 5, 4)] {
+			for (in_left, tenth) in [(true, tenth), (false, 10 - tenth)] {
+				let lifted = line_with_one_loud(band, in_left);
+				assert!(lifted[tenth] > 20.0, "band {band}: {lifted:?}");
+				for (other, lift) in lifted.iter().enumerate() {
+					let far = other.abs_diff(tenth) >= 4;
+					assert!(!far || *lift < 1.0, "band {band}: {lifted:?}");
+				}
 			}
 		}
 	}
@@ -1891,13 +1907,13 @@ mod tests {
 		let frame = Duration::from_millis(10);
 		let loud = vec![-10.0; LINE_BANDS];
 		for _ in 0..100 {
-			assert!(scene.move_line(frame, Transport::Playing, &loud));
+			assert!(scene.move_line(frame, Transport::Playing, &loud, &loud));
 		}
 		let playing = scene.line;
 		assert!(playing.level_at(0.5) > 0.5);
-		assert!(!scene.move_line(frame, Transport::Paused, &[]));
+		assert!(!scene.move_line(frame, Transport::Paused, &[], &[]));
 		assert_eq!(scene.line, playing);
-		let frames = (0..1000).take_while(|_| scene.move_line(frame, Transport::Stopped, &[]));
+		let frames = (0..1000).take_while(|_| scene.move_line(frame, Transport::Stopped, &[], &[]));
 		assert!(frames.count() < 300, "comes to rest");
 		assert_eq!(scene.line.level_at(0.5), 0.0);
 	}
