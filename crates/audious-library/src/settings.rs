@@ -367,6 +367,11 @@ pub enum VisualizerPreset {
 	ThemeRibbons,
 	/// Ribbons in the Dynamic Lines colors, from the playing track's album art.
 	DynamicRibbons,
+	/// One sheer, finely striped veil turning in the air and shedding fine glitter, over a sky in the
+	/// color of the month. Inspired by the PS3's menu background and music player, drawn from
+	/// scratch. Only in its own colors.
+	#[serde(alias = "new-ribbons")]
+	NewLines,
 	/// A flight through canyons and valleys built from the music, past a glowing line that
 	/// follows it. The land rolls by in scenes, each with its own colors. Inspired by the PS3's
 	/// Canyon visualizer, drawn from scratch.
@@ -382,6 +387,10 @@ pub enum VisualizerPreset {
 	/// The app's first Canyon: one winding canyon of sunlit rock at dusk, whose floor is shaped by
 	/// the music as it appears at the far end. Only in its own colors.
 	ClassicCanyon,
+	/// A rippling sheet of canyons filmed from every side, whose colors change with the angle it is
+	/// seen from, under a wide band of light. Inspired by the PS3's Canyon visualizer, drawn from
+	/// scratch. Only in its own colors.
+	NewCanyons,
 	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
@@ -392,11 +401,15 @@ pub enum VisualizerPreset {
 	/// Earth colored from the playing track's album art, like Dynamic Lines. Tracks without
 	/// art use the Theme Earth colors.
 	DynamicEarth,
+	/// The Earth under great storms, in short directed shots with glare and sun rays. Closer to the
+	/// PS3's Earth visualizer than Earth is, drawn from scratch, and it ignores the music as well.
+	/// Only in its own colors.
+	NewEarth,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 21] = [
+	pub const ALL: [VisualizerPreset; 24] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -411,13 +424,16 @@ impl VisualizerPreset {
 		VisualizerPreset::Ribbons,
 		VisualizerPreset::ThemeRibbons,
 		VisualizerPreset::DynamicRibbons,
+		VisualizerPreset::NewLines,
 		VisualizerPreset::Canyon,
 		VisualizerPreset::ThemeCanyon,
 		VisualizerPreset::DynamicCanyon,
 		VisualizerPreset::ClassicCanyon,
+		VisualizerPreset::NewCanyons,
 		VisualizerPreset::Earth,
 		VisualizerPreset::ThemeEarth,
 		VisualizerPreset::DynamicEarth,
+		VisualizerPreset::NewEarth,
 	];
 
 	/// The name shown in the picker.
@@ -437,13 +453,16 @@ impl VisualizerPreset {
 			VisualizerPreset::Ribbons => "Ribbons",
 			VisualizerPreset::ThemeRibbons => "Theme Ribbons",
 			VisualizerPreset::DynamicRibbons => "Dynamic Ribbons",
+			VisualizerPreset::NewLines => "New Lines",
 			VisualizerPreset::Canyon => "Canyon",
 			VisualizerPreset::ThemeCanyon => "Theme Canyon",
 			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
 			VisualizerPreset::ClassicCanyon => "Classic Canyon",
+			VisualizerPreset::NewCanyons => "New Canyons",
 			VisualizerPreset::Earth => "Earth",
 			VisualizerPreset::ThemeEarth => "Theme Earth",
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
+			VisualizerPreset::NewEarth => "New Earth",
 		}
 	}
 
@@ -465,13 +484,16 @@ impl VisualizerPreset {
 			VisualizerPreset::Ribbons => "Three silk ribbons: bass, middle and treble.",
 			VisualizerPreset::ThemeRibbons => "Ribbons in the theme's colors.",
 			VisualizerPreset::DynamicRibbons => "Ribbons in colors from the release art.",
+			VisualizerPreset::NewLines => "A sheer veil of light, shedding fine glitter.",
 			VisualizerPreset::Canyon => "A flight down a canyon shaped by the music.",
 			VisualizerPreset::ThemeCanyon => "Canyon in the theme's colors.",
 			VisualizerPreset::DynamicCanyon => "Canyon in colors from the release art.",
 			VisualizerPreset::ClassicCanyon => "The original canyon, sunlit at dusk.",
+			VisualizerPreset::NewCanyons => "Rippling canyons that shimmer as you fly past.",
 			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
+			VisualizerPreset::NewEarth => "Storms, sunrises and glare, filmed from orbit.",
 		}
 	}
 }
@@ -1280,6 +1302,13 @@ mod tests {
 	}
 
 	#[test]
+	fn a_saved_new_ribbons_from_before_the_rename_loads_as_new_lines() {
+		let settings: Settings = serde_json::from_str(r#"{"visualizer_preset": "new-ribbons"}"#)
+			.expect("the old name should still load");
+		assert_eq!(settings.visualizer_preset, VisualizerPreset::NewLines);
+	}
+
+	#[test]
 	fn a_saved_blur_scope_from_before_the_rename_loads_as_theme_blur_scope() {
 		// "blur-scope" was the theme-colored one; it must not turn into the new Blur Scope.
 		let old: Settings =
@@ -1636,6 +1665,7 @@ mod tests {
 			(VisualizerPreset::Ribbons, r#""ribbons""#),
 			(VisualizerPreset::ThemeRibbons, r#""theme-ribbons""#),
 			(VisualizerPreset::DynamicRibbons, r#""dynamic-ribbons""#),
+			(VisualizerPreset::NewLines, r#""new-lines""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1653,6 +1683,7 @@ mod tests {
 			(VisualizerPreset::ThemeCanyon, r#""theme-canyon""#),
 			(VisualizerPreset::DynamicCanyon, r#""dynamic-canyon""#),
 			(VisualizerPreset::ClassicCanyon, r#""classic-canyon""#),
+			(VisualizerPreset::NewCanyons, r#""new-canyons""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1669,6 +1700,7 @@ mod tests {
 			(VisualizerPreset::Earth, r#""earth""#),
 			(VisualizerPreset::ThemeEarth, r#""theme-earth""#),
 			(VisualizerPreset::DynamicEarth, r#""dynamic-earth""#),
+			(VisualizerPreset::NewEarth, r#""new-earth""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();

@@ -557,24 +557,24 @@ impl EarthSheets {
 }
 
 /// The map's outlines, placed on the globe.
-struct GlobeMap {
-	land: Vec<Outline>,
-	water: Vec<Outline>,
-	shelf: Vec<Outline>,
+pub struct GlobeMap {
+	pub land: Vec<Outline>,
+	pub water: Vec<Outline>,
+	pub shelf: Vec<Outline>,
 	/// Dry grassland, near-desert, sand and dunes (see [`DRY`]).
-	dry: [Vec<Outline>; 4],
+	pub dry: [Vec<Outline>; 4],
 	/// Hills, highlands and high mountains (see [`HEIGHTS`]).
-	heights: [Vec<Outline>; 3],
-	ice: Vec<Outline>,
+	pub heights: [Vec<Outline>; 3],
+	pub ice: Vec<Outline>,
 	/// All the snow, then where it lies thick (see [`SNOWS`]).
-	snow: [Vec<Outline>; 2],
+	pub snow: [Vec<Outline>; 2],
 	/// The deep sea, from the ocean floor to its deepest parts (see [`DEEP_SEA_SHADES`]).
 	sea_depths: [Vec<Outline>; 4],
 }
 
 /// The map placed on the globe, worked out the first time it is needed, then kept, so each
 /// frame only has to work out where the camera sees it.
-fn globe_map() -> &'static GlobeMap {
+pub fn globe_map() -> &'static GlobeMap {
 	static MAP: OnceLock<GlobeMap> = OnceLock::new();
 	MAP.get_or_init(|| {
 		let place = |outlines: &[&[i16]]| -> Vec<Outline> {
@@ -975,7 +975,7 @@ fn paint_land_layers(camera: Camera, sun: Vector, colors: EarthColors, window: &
 /// Which way, and how far (pixels), a height's lit edge reaches out towards the sun on screen;
 /// its shadowed edge reaches the other way. `None` with the sun straight behind the camera or in
 /// front of it, where slopes are lit evenly all round.
-fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
+pub fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 	let (x, y) = (dot(sun, camera.right), -dot(sun, camera.up));
 	let sideways = x.hypot(y);
 	if sideways < 0.05 {
@@ -989,7 +989,7 @@ fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 /// Paint `shapes` (from [`layer_shapes`]) as one shape in `color`, moved by `offset` (pixels):
 /// where one outline lies inside another, it cuts a hole, and one inside that fills it again.
 /// Shapes wholly outside the picture are left out, as working out a shape takes a while.
-fn paint_shapes(
+pub fn paint_shapes(
 	shapes: &[Vec<Point<Pixels>>],
 	offset: (f32, f32),
 	color: Hsla,
@@ -1163,7 +1163,7 @@ fn straight_across(from: Point<Pixels>, to: Point<Pixels>, along: Point<Pixels>)
 
 /// A gradient for a shape filling `bounds`: clear at the first of the `ends` and before it, and
 /// `color` at the second and beyond.
-fn fade_between(
+pub fn fade_between(
 	bounds: Bounds<Pixels>,
 	(clear, full): (Point<Pixels>, Point<Pixels>),
 	color: Hsla,
@@ -1237,7 +1237,7 @@ fn rim_angles(look: impl Fn(f32) -> [f32; 3]) -> Vec<f32> {
 
 /// The place on the round globe seen at `(x, y)` on screen, or `None` if that is past the
 /// globe's edge or within about `margin` pixels of it.
-fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector> {
+pub fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector> {
 	let direction = normalised(camera.ray(x, y));
 	let from = camera.round_at;
 	let nearest = -dot(from, direction);

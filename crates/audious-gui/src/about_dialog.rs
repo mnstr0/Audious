@@ -163,7 +163,7 @@ const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizer
 /// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
 const PS3_TEXT: &str = "The Lines, Ribbons, Canyon and Earth visualizers (with their Theme and \
-	Dynamic versions) and Classic Canyon are inspired by the music visualizers and the menu's background wave on \
+	Dynamic versions), New Lines, Classic Canyon, New Canyons and New Earth are inspired by the music visualizers and the menu's background wave on \
 	the PlayStation 3: silk woven from glowing threads over a sky that follows the time of day, a \
 	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
@@ -1007,7 +1007,16 @@ mod tests {
 	fn credits_the_ps3_for_lines_ribbons_canyon_and_earth() {
 		assert!(PS3_TITLE.contains("PlayStation 3") && PS3_TITLE.contains("Sony"));
 		assert!(PS3_TITLE.contains("menu wave"));
-		for visualizer in ["Lines", "Ribbons", "Canyon", "Classic Canyon", "Earth"] {
+		for visualizer in [
+			"Lines",
+			"Ribbons",
+			"New Lines",
+			"Canyon",
+			"Classic Canyon",
+			"New Canyons",
+			"Earth",
+			"New Earth",
+		] {
 			assert!(
 				PS3_TEXT.contains(visualizer),
 				"{visualizer} is not credited"

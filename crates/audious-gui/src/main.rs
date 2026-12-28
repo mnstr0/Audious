@@ -54,6 +54,15 @@ mod media_controls;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod native_menus;
+mod new_canyons;
+mod new_canyons_land;
+mod new_canyons_shots;
+mod new_canyons_view;
+mod new_earth;
+mod new_earth_light;
+mod new_earth_shots;
+mod new_earth_weather;
+mod new_lines;
 // Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS,
 // toasts on Windows.
 mod notifications;

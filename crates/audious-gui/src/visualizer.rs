@@ -39,6 +39,10 @@
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colors.
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
+//! - **New Lines**: one sheer, finely striped veil shedding glitter, over a sky in the month's
+//!   color, seen by turns from close by and from further back (see [`crate::new_lines`]). Closer to
+//!   the PS3's menu background and music player than Lines.
+//!   Only in its own colors.
 //! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
 //!   shows its spectrum (the left channel on the left, the right one on the right, treble in the
 //!   middle) and sends a pulse of light down the
@@ -50,12 +54,18 @@
 //!   Lines'. Tracks without a cover use the Theme Canyon colors.
 //! - **Classic Canyon**: the app's first Canyon, one winding canyon of sunlit rock at dusk (see
 //!   [`crate::classic_canyon`]).
+//! - **New Canyons**: a rippling sheet of canyons filmed from every side, whose colors change with
+//!   the angle it is seen from, under a wide band of light (see [`crate::new_canyons`]). Its idea
+//!   comes from the PS3's Canyon visualizer too; the drawing is our own.
 //! - **Earth**: the planet filmed from orbit in slow camera moves, with real sunlight, air and
 //!   city lights (see [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer
 //!   that inspired it; the drawing is our own and the maps come from public data.
 //! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
 //! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colors.
+//! - **New Earth**: the planet under great storms, in short directed shots with a sun of their own,
+//!   with glare, sun rays and air colored by how it scatters light (see [`crate::new_earth`]).
+//!   Closer to the PS3's Earth than Earth is, and it ignores the music as well.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -81,13 +91,17 @@ use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classi
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
-use crate::earth_maps::Maps;
+use crate::earth_maps::{Ground, Maps};
 use crate::earth_sky::unix_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
+use crate::new_canyons::{self, NewCanyonsScene};
+use crate::new_earth::{NewEarthScene, NewEarthSheets, paint_new_earth};
+use crate::new_earth_weather::Weather;
+use crate::new_lines::{Sky, paint_new_lines};
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
@@ -304,6 +318,10 @@ pub struct VisualizerPanel {
 	classic_canyon: ClassicCanyonScene,
 	last_classic_canyon: Option<Instant>,
 	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
+	/// For New Canyons: the flight and its land, shared with the canvas like `canyon_ground`, and when
+	/// it last moved on.
+	new_canyons: Rc<RefCell<NewCanyonsScene>>,
+	last_new_canyons: Option<Instant>,
 	/// For Earth: how far its film has got; `None` before the first visit.
 	earth: Option<EarthScene>,
 	/// For Earth: when the film was last moved on; `None` while paused or still, so it
@@ -320,6 +338,13 @@ pub struct VisualizerPanel {
 	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
 	/// [`earth_hidden`]).
 	earth_opened: Option<Instant>,
+	/// For New Earth: its film, when it was last moved on, and its sheets, like Earth's.
+	new_earth: Option<NewEarthScene>,
+	last_new_earth: Option<Instant>,
+	new_earth_sheets: Rc<RefCell<NewEarthSheets>>,
+	/// For New Earth: the clouds of this visit, or `None` until they are ready (see
+	/// [`Self::arrive_at_new_earth`]).
+	new_earth_weather: Option<Arc<Weather>>,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
@@ -364,12 +389,18 @@ impl VisualizerPanel {
 			classic_canyon: ClassicCanyonScene::default(),
 			last_classic_canyon: None,
 			classic_canyon_ground: Rc::default(),
+			new_canyons: Rc::new(RefCell::new(NewCanyonsScene::on_tour(tour_number()))),
+			last_new_canyons: None,
 			earth: None,
 			last_earth: None,
 			earth_sheets: Rc::default(),
 			earth_maps: Vec::new(),
 			earth_maps_asked: false,
 			earth_opened: None,
+			new_earth: None,
+			last_new_earth: None,
+			new_earth_sheets: Rc::default(),
+			new_earth_weather: None,
 			last_preset: None,
 			last_frame: Instant::now(),
 			next_frame: None,
@@ -693,7 +724,7 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For Lines and Ribbons: move the scene on by the time since the last frame, with the sound
+	/// For Lines, Ribbons and New Lines: move the scene on by the time since the last frame, with the sound
 	/// being heard now plucking the silk (see [`LinesScene::advance`]), unless `music_pulse` is
 	/// off. Returns whether to keep animating.
 	fn update_lines(&mut self, music_pulse: bool, cx: &Context<Self>) -> bool {
@@ -801,6 +832,25 @@ impl VisualizerPanel {
 			.classic_canyon
 			.advance(elapsed, transport, music, &bands);
 		self.last_classic_canyon = moving.then_some(now);
+		moving
+	}
+
+	/// For New Canyons: fly on by the time since the last frame, with the music that is heard now (see
+	/// [`NewCanyonsScene::advance`]). Returns whether to keep animating.
+	fn update_new_canyons(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_new_canyons
+			.map_or(Duration::ZERO, |last| now - last);
+		let transport = self.state.read(cx).transport;
+		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
+		let level = self.music_level(heard, cx);
+		let bands = self.band_levels(heard, new_canyons::BANDS, cx);
+		let moving = self
+			.new_canyons
+			.borrow_mut()
+			.advance(elapsed, transport, level, &bands);
+		self.last_new_canyons = moving.then_some(now);
 		moving
 	}
 
@@ -943,6 +993,93 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
+	/// For New Earth: start another film (see [`NewEarthScene::after`]), and have its clouds worked
+	/// out on a background thread, as that takes a noticeable moment.
+	fn arrive_at_new_earth(&mut self, cx: &mut Context<Self>) {
+		// Only the seed's last digits are wanted: they change the fastest.
+		let scene = NewEarthScene::after(self.new_earth, seed() as u32);
+		self.new_earth = Some(scene);
+		self.last_new_earth = None;
+		self.earth_opened = None;
+		self.new_earth_weather = None;
+		let weather = cx.background_executor().spawn(async move {
+			// The ground's maps are made ready here too, or the first frame would wait for them.
+			Ground::shared();
+			Weather::new(scene.weather())
+		});
+		cx.spawn(async move |this, cx| {
+			let weather = weather.await;
+			// This only fails if the window has closed meanwhile.
+			this.update(cx, |this, cx| {
+				// Unless another visit has begun since.
+				if this.new_earth.map(NewEarthScene::weather) == Some(scene.weather()) {
+					this.new_earth_weather = Some(Arc::new(weather));
+					cx.notify();
+				}
+			})
+			.ok();
+		})
+		.detach();
+	}
+
+	/// For New Earth: move the film on, as [`Self::update_earth`] does for Earth.
+	fn update_new_earth(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_new_earth
+			.map_or(Duration::ZERO, |last| now - last);
+		let transport = self.state.read(cx).transport;
+		let moving = self
+			.new_earth
+			.as_mut()
+			.is_some_and(|earth| earth.advance(elapsed, transport));
+		self.last_new_earth = moving.then_some(now);
+		moving
+	}
+
+	fn render_new_earth(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		// Another pointer to the same clouds, not a copy of them.
+		let weather = self.new_earth_weather.clone();
+		self.earth_opened = weather
+			.as_ref()
+			.map(|_| self.earth_opened.unwrap_or_else(Instant::now));
+		let hidden = earth_hidden(self.earth_opened.map(|opened| opened.elapsed()));
+		// Even while paused, the fade has to run to its end.
+		let fading = weather.is_some() && hidden > 0.0;
+		// The film waits for its clouds, so that none of it is missed.
+		if weather.is_some() && self.update_new_earth(cx) || fading {
+			self.request_next_frame(window, cx);
+		}
+		let scene = self.new_earth.unwrap_or_default();
+		let sheets = Rc::clone(&self.new_earth_sheets);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| {
+				if let Some(weather) = &weather {
+					paint_new_earth(bounds, scene, weather, &mut sheets.borrow_mut(), window);
+				}
+				if hidden > 0.0 {
+					window.paint_quad(fill(bounds, black().opacity(hidden)));
+				}
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
+
+	fn render_new_canyons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_new_canyons(cx) {
+			self.request_next_frame(window, cx);
+		}
+		let scene = Rc::clone(&self.new_canyons);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| scene.borrow_mut().paint(bounds, window),
+		)
+		.size_full()
+		.into_any_element()
+	}
+
 	fn render_lines(
 		&mut self,
 		shape: LinesShape,
@@ -965,6 +1102,23 @@ impl VisualizerPanel {
 		.size_full()
 		.into_any_element()
 	}
+
+	/// New Lines moves on exactly as Lines does, so it shares its scene.
+	fn render_new_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_lines(true, cx) {
+			self.request_next_frame(window, cx);
+		}
+		// Copied for the canvas, as in `render_lines`.
+		let scene = self.lines;
+		let now = local_time();
+		let sky = Sky::new(current_month(), now.hour, now.day);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| paint_new_lines(bounds, &scene, sky, window),
+		)
+		.size_full()
+		.into_any_element()
+	}
 }
 
 impl Render for VisualizerPanel {
@@ -973,6 +1127,9 @@ impl Render for VisualizerPanel {
 		let preset = self.state.read(cx).settings.visualizer_preset;
 		if arrives_at_earth(self.last_preset, preset) {
 			self.arrive_at_earth();
+		}
+		if preset == VisualizerPreset::NewEarth && self.last_preset != Some(preset) {
+			self.arrive_at_new_earth(cx);
 		}
 		self.last_preset = Some(preset);
 		let content = match preset {
@@ -1030,6 +1187,10 @@ impl Render for VisualizerPanel {
 				let colors = self.dynamic_lines_colors(cx);
 				self.render_lines(lines_shape(preset), colors, window, cx)
 			}
+			VisualizerPreset::NewLines => {
+				self.shown = None;
+				self.render_new_lines(window, cx)
+			}
 			VisualizerPreset::Canyon => {
 				self.shown = None;
 				self.render_canyon(CanyonColors::Classic, window, cx)
@@ -1047,9 +1208,17 @@ impl Render for VisualizerPanel {
 				self.shown = None;
 				self.render_classic_canyon(window, cx)
 			}
+			VisualizerPreset::NewCanyons => {
+				self.shown = None;
+				self.render_new_canyons(window, cx)
+			}
 			VisualizerPreset::Earth => {
 				self.shown = None;
 				self.render_earth(EarthColors::Natural, window, cx)
+			}
+			VisualizerPreset::NewEarth => {
+				self.shown = None;
+				self.render_new_earth(window, cx)
 			}
 			VisualizerPreset::ThemeEarth => {
 				self.shown = None;
@@ -1083,9 +1252,12 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::Spectrum
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
+			| VisualizerPreset::NewLines
 			| VisualizerPreset::Canyon
 			| VisualizerPreset::ClassicCanyon
-			| VisualizerPreset::Earth => black(),
+			| VisualizerPreset::NewCanyons
+			| VisualizerPreset::Earth
+			| VisualizerPreset::NewEarth => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}

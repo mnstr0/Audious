@@ -60,7 +60,7 @@ pub struct Maps {
 }
 
 /// The maps of the ground, which never change.
-struct Ground {
+pub struct Ground {
 	/// The land's color, as it would be in full sunlight (0 to 255).
 	color: Vec<[u8; 3]>,
 	/// How much of the square is sea (0 to 255).
@@ -161,7 +161,7 @@ fn feathered(map: &[u8], p: Vector, level: usize) -> f32 {
 /// The angle (degrees) whose tangent is `y / x`, in the right quarter turn, like `atan2`. It is
 /// worked out with a short formula that is off by a hundredth of a degree at most, far less than
 /// a map's square, because the maps are looked at tens of thousands of times a frame.
-fn quick_angle(y: f32, x: f32) -> f32 {
+pub fn quick_angle(y: f32, x: f32) -> f32 {
 	let (long, short) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
 	let t = short / long.max(1e-20);
 	let s = t * t;
@@ -180,6 +180,24 @@ fn quick_angle(y: f32, x: f32) -> f32 {
 }
 
 impl Ground {
+	/// The maps, worked out the first time they are needed, then kept. That takes a noticeable
+	/// moment, so call it away from the window's own thread.
+	pub fn shared() -> &'static Self {
+		static GROUND: OnceLock<Ground> = OnceLock::new();
+		GROUND.get_or_init(Ground::new)
+	}
+
+	/// The ground's color in direction `p` from the Earth's middle (one unit long).
+	pub fn color(&self, p: Vector) -> Rgb {
+		let spot = Spot::new(p);
+		[0, 1, 2].map(|channel| spot.mixed(|square| f32::from(self.color[square][channel])) / 255.0)
+	}
+
+	/// How much of the ground in direction `p` is sea (0 to 1).
+	pub fn sea(&self, p: Vector) -> f32 {
+		Spot::new(p).mixed(|square| f32::from(self.sea[square])) / 255.0
+	}
+
 	/// Work them out.
 	fn new() -> Self {
 		let land = filled(LAND);
@@ -219,9 +237,8 @@ impl Maps {
 	/// different sky full of them. It takes a noticeable moment, so call it away from the
 	/// window's own thread.
 	pub fn new(weather: u32) -> Self {
-		static GROUND: OnceLock<Ground> = OnceLock::new();
 		Maps {
-			ground: GROUND.get_or_init(Ground::new),
+			ground: Ground::shared(),
 			weather,
 			clouds: smaller_and_smaller(every_square(|square| {
 				let (longitude, latitude) = middle(square);
@@ -237,10 +254,7 @@ impl Maps {
 
 	/// The ground's color in direction `p` from the Earth's middle (one unit long).
 	pub fn ground(&self, p: Vector) -> Rgb {
-		let spot = Spot::new(p);
-		[0, 1, 2].map(|channel| {
-			spot.mixed(|square| f32::from(self.ground.color[square][channel])) / 255.0
-		})
+		self.ground.color(p)
 	}
 
 	/// The color of the ice sheets in direction `p`, with the sun in direction `sun`, and how
@@ -251,7 +265,7 @@ impl Maps {
 
 	/// How much of the ground in direction `p` is sea (0 to 1).
 	pub fn sea(&self, p: Vector) -> f32 {
-		Spot::new(p).mixed(|square| f32::from(self.ground.sea[square])) / 255.0
+		self.ground.sea(p)
 	}
 
 	/// How thick the clouds are in direction `p` (0 to 1), on average over a patch `across`

@@ -318,8 +318,9 @@ written from scratch, so no licence terms apply. They are listed for credit:
   Symphonia, is code and is listed under "Symphonia and other MPL-2.0 crates" above.
 - Lines, Ribbons, Canyon and Earth visualizers (`lines.rs`, `silk.rs`, `canyon.rs`,
   `canyon_scenes.rs`, `earth.rs` and the files it uses, such as `earth_light.rs` and
-  `earth_shots.rs`), with their Theme and Dynamic versions, and Classic Canyon
-  (`classic_canyon.rs`): inspired by the music visualizers and the menu's background wave in the PlayStation 3 system
+  `earth_shots.rs`), with their Theme and Dynamic versions, New Lines
+  (`new_lines.rs`), Classic Canyon (`classic_canyon.rs`), New Canyons
+  (`new_canyons.rs` and the files beside it) and New Earth (`new_earth.rs` and the files beside it): inspired by the music visualizers and the menu's background wave in the PlayStation 3 system
   software by Sony. Canyon has 57 scenes because the PlayStation 3's has 57 presets; only that
   number is the same, and every scene is made up. None of Sony's code, shaders, settings
   values or images are used; every scene, number and color is Audious's own. PlayStation is a
