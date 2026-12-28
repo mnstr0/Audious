@@ -359,13 +359,14 @@ impl DrawnState {
 	}
 }
 
-/// Whether playback just started in the shown playlist, going by what the view drew `before`
-/// and what it will draw `after`: the shown playlist now has a playing (or paused) track, and
-/// before it had none, or another playlist was the one playing. Moving on to the next track
-/// in the same playlist doesn't count, so the list doesn't chase the music while browsing.
-fn playback_started(before: &DrawnState, after: &DrawnState) -> bool {
-	after.playing_row.is_some()
-		&& (before.playing_row.is_none() || before.playing_playlist != after.playing_playlist)
+/// Whether the shown playlist just moved to another song, going by what the view drew `before`
+/// and what it will draw `after`: playback started there, or went from one of its rows to
+/// another. Sorting, adding or removing tracks can also move the playing song to another row;
+/// that raises `edits` and doesn't count, as the song is still the same.
+fn song_changed(before: &DrawnState, after: &DrawnState) -> bool {
+	let started = before.playing_row.is_none() || before.playing_playlist != after.playing_playlist;
+	let moved_on = before.playing_row != after.playing_row && before.edits == after.edits;
+	after.playing_row.is_some() && (started || moved_on)
 }
 
 /// One row's display text.
@@ -679,9 +680,12 @@ impl PlaylistView {
 				this.scroll_to_marked_row(cx);
 			}
 			let drawn = DrawnState::of(state.read(cx));
-			// Playback just started in the shown playlist (e.g. a shuffled start on a random
-			// track): bring the track that started into view if it is off screen.
-			if playback_started(&this.drawn, &drawn) {
+			// Another song is playing in the shown playlist: bring it into view if it is off
+			// screen, whether or not the playlist has the keyboard. Not while tracks or the
+			// scrollbar are being dragged, as the list would jump under the mouse.
+			let dragging =
+				this.press.as_ref().is_some_and(|p| p.dragging) || this.scrollbar_drag.get();
+			if !dragging && song_changed(&this.drawn, &drawn) {
 				this.scroll_to_marked_row(cx);
 			}
 			// The shown playlist's playing track changed: its long title, artist and album
@@ -3062,36 +3066,52 @@ mod tests {
 	}
 
 	#[test]
-	fn starting_the_shown_playlist_counts_as_playback_starting() {
+	fn starting_the_shown_playlist_counts_as_a_song_change() {
 		// Nothing was playing, or it was stopped: now row 7 of the shown playlist starts.
-		assert!(playback_started(
-			&drawn(None, None),
-			&drawn(Some(0), Some(7))
-		));
-		assert!(playback_started(
+		assert!(song_changed(&drawn(None, None), &drawn(Some(0), Some(7))));
+		assert!(song_changed(
 			&drawn(Some(0), None),
 			&drawn(Some(0), Some(7))
 		));
 		// Another playlist was playing (so the shown one had no playing row).
-		assert!(playback_started(
+		assert!(song_changed(
 			&drawn(Some(1), None),
 			&drawn(Some(0), Some(7))
 		));
 	}
 
 	#[test]
-	fn moving_to_the_next_track_is_not_playback_starting() {
-		assert!(!playback_started(
+	fn moving_to_another_track_counts_as_a_song_change() {
+		assert!(song_changed(
 			&drawn(Some(0), Some(3)),
 			&drawn(Some(0), Some(4))
 		));
+	}
+
+	#[test]
+	fn the_same_song_on_another_row_is_not_a_song_change() {
+		// A sort, or tracks added or removed above it, moved the playing song.
+		let edited = DrawnState {
+			edits: 1,
+			..drawn(Some(0), Some(4))
+		};
+		assert!(!song_changed(&drawn(Some(0), Some(3)), &edited));
+		// Nothing moved at all.
+		assert!(!song_changed(
+			&drawn(Some(0), Some(3)),
+			&drawn(Some(0), Some(3))
+		));
+	}
+
+	#[test]
+	fn stopping_or_playing_elsewhere_is_not_a_song_change() {
 		// Something started in another playlist, not the shown one.
-		assert!(!playback_started(
+		assert!(!song_changed(
 			&drawn(Some(0), Some(3)),
 			&drawn(Some(1), None)
 		));
 		// Stopping.
-		assert!(!playback_started(
+		assert!(!song_changed(
 			&drawn(Some(0), Some(3)),
 			&drawn(Some(0), None)
 		));
