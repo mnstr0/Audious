@@ -118,7 +118,10 @@ def area(points):
 def straightened(points, stray, squeeze=1.0):
 	"""`points` (a closed outline) without those that stray less than `stray` degrees from a
 	straight line between others (the Douglas-Peucker method). Degrees of longitude count
-	`squeeze` as much as those of latitude: they are shorter away from the equator."""
+	`squeeze` as much as those of latitude: they are shorter away from the equator.
+
+	Where the outline meets the map's edge at longitude 180, it keeps its corner. Otherwise it
+	would stop just short of the edge, and leave a gap to the shape on the other side of it."""
 
 	def off_line(p, a, b):
 		(x, y), (x1, y1), (x2, y2) = p, a, b
@@ -128,10 +131,18 @@ def straightened(points, stray, squeeze=1.0):
 			return math.hypot(x - x1, y - y1)
 		return abs((x2 - x1) * (y1 - y) - (x1 - x) * (y2 - y1)) / length
 
-	# Split the outline at its first point and the point furthest from it.
+	def on_edge(i):
+		return abs(points[i % len(points)][0]) == 180
+
+	# Split the outline at its first point, the point furthest from it, and its corners on the
+	# map's edge.
 	far = max(range(len(points)), key=lambda i: math.dist(points[0], points[i]))
-	keep = {0, far}
-	stack = [(0, far), (far, len(points))]
+	corners = [
+		i for i in range(len(points)) if on_edge(i) and not (on_edge(i - 1) and on_edge(i + 1))
+	]
+	keep = {0, far, *corners}
+	stops = sorted(keep)
+	stack = list(zip(stops, stops[1:] + [len(points)]))
 	while stack:
 		first, last = stack.pop()
 		a, b = points[first], points[last % len(points)]

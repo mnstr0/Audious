@@ -201,9 +201,16 @@ def spread(grid):
 
 
 def blurred(grid, squares):
-	"""The fine grid `grid` (a byte for each square), blurred by this many `squares`."""
+	"""The fine grid `grid` (a byte for each square), blurred by this many `squares`, right round
+	the world: each end of the map is blurred with a strip of the other end beside it, so
+	outlines meet where the two ends do."""
 	picture = Image.frombytes("L", (FINE_COLUMNS, FINE_ROWS), grid)
-	return picture.filter(ImageFilter.GaussianBlur(squares)).tobytes()
+	strip = math.ceil(4 * squares)
+	wide = Image.new("L", (FINE_COLUMNS + 2 * strip, FINE_ROWS))
+	for left in (strip - FINE_COLUMNS, strip, strip + FINE_COLUMNS):
+		wide.paste(picture, (left, 0))
+	blurry = wide.filter(ImageFilter.GaussianBlur(squares))
+	return blurry.crop((strip, 0, strip + FINE_COLUMNS, FINE_ROWS)).tobytes()
 
 
 def outlines(grid, level, straighten, smallest):
@@ -441,9 +448,16 @@ def traced(shallow):
 
 def filled_in(points):
 	"""`points` (a closed outline) with points added along any edge longer than
-	`LONGEST_EDGE` degrees."""
+	`LONGEST_EDGE` degrees. Along the map's edge at longitude 180 they are at whole multiples
+	of it, so the shapes on both sides have the same points there and meet exactly."""
 	out = []
 	for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+		if x1 == x2 and abs(x1) == 180:
+			low, high = sorted((y1, y2))
+			first, last = math.floor(low / LONGEST_EDGE) + 1, math.ceil(high / LONGEST_EDGE)
+			between = [[x1, step * LONGEST_EDGE] for step in range(first, last)]
+			out += [[x1, y1], *(between if y1 < y2 else reversed(between))]
+			continue
 		steps = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / LONGEST_EDGE))
 		for s in range(steps):
 			t = s / steps

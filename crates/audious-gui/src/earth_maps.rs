@@ -700,6 +700,26 @@ mod tests {
 	}
 
 	#[test]
+	fn the_deep_seas_meet_where_the_ends_of_the_map_do() {
+		// Where a depth lies on both sides of longitude 180, it has to reach right up to it from
+		// both, or a line of shallower sea shows down the middle of the Pacific. (Beside a
+		// depth's own edge, a place or two may miss.)
+		let depths = [DEEP_SEA, DEEPER_SEA, ABYSS, DEEPEST_SEA];
+		for (level, depth) in depths.into_iter().enumerate() {
+			let both_sides =
+				|lon: f32, lat: f32| in_layer(depth, lon, lat) && in_layer(depth, -lon, lat);
+			let latitudes = (-899..900).map(|tenths| tenths as f32 / 10.0 + 0.05);
+			let (mut checked, mut gaps) = (0, 0);
+			for lat in latitudes.filter(|&lat| both_sides(179.85, lat)) {
+				checked += 1;
+				gaps += usize::from(!both_sides(179.985, lat));
+			}
+			assert!(checked > 50, "depth {level} crosses the line");
+			assert!(gaps <= 5, "depth {level}: {gaps} gaps in {checked} places");
+		}
+	}
+
+	#[test]
 	fn ice_and_deserts_are_where_they_belong() {
 		let in_any =
 			|outlines: &[&[i16]], lon: f32, lat: f32| outlines.iter().any(|o| inside(o, lon, lat));
