@@ -15,7 +15,7 @@ use gpui::{Hsla, RenderImage};
 use image::imageops::{self, FilterType};
 use image::{Frame, ImageBuffer, Rgba};
 
-use crate::ui::{DEFAULT_SUCCESS, DEFAULT_WARNING};
+use crate::ui::{DEFAULT_SUCCESS, DEFAULT_WARNING, mix};
 
 /// Stop making smaller copies once the longer side would drop below this (pixels).
 const SMALLEST_COPY: u32 = 64;
@@ -79,6 +79,31 @@ fn half_size(image: &RenderImage) -> Option<RenderImage> {
 	// averages its neighbourhood instead of picking one pixel.
 	let half = imageops::resize(&pixels, half_w, half_h, FilterType::Triangle);
 	Some(RenderImage::new(vec![Frame::new(half)]))
+}
+
+/// `image` redrawn in two colors: black becomes `dark`, white becomes `light`, and greys land in
+/// between. Some styles draw small covers this way. `None` if the image has no pixels.
+pub fn in_two_colors(image: &RenderImage, light: Hsla, dark: Hsla) -> Option<Arc<RenderImage>> {
+	let size = image.size(0);
+	// One shade for each brightness, worked out once rather than for every pixel.
+	let shades: Vec<[u8; 3]> = (0..=255u8)
+		.map(|grey| {
+			let shade = gpui::Rgba::from(mix(dark, light, f32::from(grey) / 255.0));
+			[shade.b, shade.g, shade.r].map(|channel| (channel * 255.0).round() as u8)
+		})
+		.collect();
+	let (pixels, _) = image.as_bytes(0)?.as_chunks::<4>();
+	let inked: Vec<u8> = pixels
+		.iter()
+		.flat_map(|&[b, g, r, a]| {
+			// Green looks much brighter than blue, so the channels don't count equally.
+			let grey = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+			let [b, g, r] = shades[grey.round() as usize];
+			[b, g, r, a]
+		})
+		.collect();
+	let picture = ImageBuffer::from_raw(size.width.into(), size.height.into(), inked)?;
+	Some(Arc::new(RenderImage::new(vec![Frame::new(picture)])))
 }
 
 /// The copy to draw in a square box `box_pixels` physical pixels wide: the smallest one whose
@@ -206,6 +231,9 @@ pub struct DynamicColors {
 	pub cover: ThemeColors,
 	pub dark: ThemeColors,
 	pub light: ThemeColors,
+	/// For the retro interface: the color that is strongest in the cover (or the one picked with
+	/// the eyedropper), which tints its black. `None` for a black and white cover.
+	pub strongest: Option<Hsla>,
 }
 
 impl DynamicColors {
@@ -369,6 +397,8 @@ const STATUS_DARKEST: f32 = 0.15;
 /// mid-tone background they then stop short of [`TEXT_CONTRAST`], but still reach
 /// [`ACCENT_CONTRAST`]. The hand-made themes keep theirs between about 0.24 and 0.83.
 const STATUS_LIGHTEST: f32 = 0.85;
+/// The retro interface: a color duller than this (see [`colorfulness`]) counts as black and white.
+const MIN_TINT: f32 = 0.08;
 /// A bold Dynamic theme accent is made at least this saturated, so it looks like a color.
 const ACCENT_SATURATION: f32 = 0.6;
 
@@ -602,7 +632,22 @@ fn dynamic_colors(colors: &[Hsla], picked: Option<Hsla>) -> DynamicColors {
 		cover: theme_colors(&groups, Tone::Cover, picked),
 		dark: theme_colors(&groups, Tone::Dark, picked),
 		light: theme_colors(&groups, Tone::Light, picked),
+		strongest: strongest_color(&groups, picked),
 	}
+}
+
+/// The `picked` color, else the color with the most color overall ([`accent_weight`]) among a
+/// cover's color `groups`. `None` if it is too close to grey ([`MIN_TINT`]) to tint anything.
+fn strongest_color(groups: &[ColorGroup], picked: Option<Hsla>) -> Option<Hsla> {
+	let colorful = |color: &Hsla| colorfulness(*color) >= MIN_TINT;
+	if picked.is_some() {
+		return picked.filter(colorful);
+	}
+	groups
+		.iter()
+		.filter(|group| colorful(&group.color))
+		.max_by(|a, b| accent_weight(a).total_cmp(&accent_weight(b)))
+		.map(|group| group.color)
 }
 
 /// A Dynamic theme's colors, from a cover's color `groups` (most common first, see
@@ -985,6 +1030,22 @@ mod tests {
 				(u32::from(s.width), u32::from(s.height))
 			})
 			.collect()
+	}
+
+	#[test]
+	fn an_inked_cover_runs_from_paper_to_ink() {
+		let ink: Hsla = gpui::rgb(0xf59653).into();
+		let paper: Hsla = gpui::rgb(0x0f100b).into();
+		// GPUI's order: blue, green, red, alpha.
+		let pixels = vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 255, 128];
+		let buffer = ImageBuffer::from_raw(3, 1, pixels).expect("three pixels");
+		let cover = RenderImage::new(vec![Frame::new(buffer)]);
+		let inked = in_two_colors(&cover, ink, paper).expect("an image");
+		let bytes = inked.as_bytes(0).expect("pixels");
+		assert_eq!(bytes[..4], [0x0b, 0x10, 0x0f, 255], "black is the paper");
+		assert_eq!(bytes[4..8], [0x53, 0x96, 0xf5, 255], "white is the ink");
+		assert!(bytes[10] > 0x0f && bytes[10] < 0xf5, "red is in between");
+		assert_eq!(bytes[11], 128, "see-through stays see-through");
 	}
 
 	#[test]
@@ -1405,6 +1466,22 @@ mod tests {
 			"yellow, got {:?}",
 			theme.accent
 		);
+	}
+
+	#[test]
+	fn the_strongest_color_ignores_greys() {
+		let white = rgb(1.0, 1.0, 1.0);
+		let blue = rgb(0.16, 0.37, 0.66);
+		let strongest =
+			|pixels: &[(Hsla, usize)], picked| dynamic_colors(&cover(pixels), picked).strongest;
+		let found = strongest(&[(white, 70), (blue, 30)], None).expect("a color");
+		assert!(hue_near(found, blue), "blue, got {found:?}");
+		assert_eq!(
+			strongest(&[(white, 70), (rgb(0.1, 0.1, 0.1), 30)], None),
+			None
+		);
+		let red = rgb(0.9, 0.1, 0.1);
+		assert_eq!(strongest(&[(white, 70), (blue, 30)], Some(red)), Some(red));
 	}
 
 	#[test]

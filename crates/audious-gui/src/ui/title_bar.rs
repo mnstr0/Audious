@@ -34,7 +34,7 @@ use gpui::{
 };
 
 use super::window_frame::SHADOW;
-use super::{ActiveTheme, Icon, IconName, Theme, h_flex, rems_from_px};
+use super::{ActiveTheme, Corners, Icon, IconName, Theme, h_flex, rems_from_px};
 
 /// Height of the title bar, in pixels. The window buttons are square at this size.
 const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -298,7 +298,7 @@ fn app_title(theme: &Theme, on_click: Option<TitleClickHandler>) -> impl IntoEle
 		.px(rems_from_px(TITLE_PILL_PADDING_X))
 		.py(rems_from_px(TITLE_PILL_PADDING_Y))
 		// A fully rounded box: a pill.
-		.rounded_full()
+		.corners_full(theme)
 		.text_sm()
 		.text_color(theme.muted_foreground)
 		.child(APP_TITLE)

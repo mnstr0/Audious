@@ -18,12 +18,12 @@ use std::time::Duration;
 
 use gpui::{
 	Animation, AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter,
-	Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
-	ParentElement, Pixels, Point, RenderOnce, ScrollDelta, Styled, Window, canvas, div,
-	ease_in_out, prelude::FluentBuilder, px, relative,
+	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
+	Pixels, Point, RenderOnce, ScrollDelta, Styled, Window, canvas, div, ease_in_out,
+	prelude::FluentBuilder, px, relative,
 };
 
-use super::{ActiveTheme, h_flex, mix, rems_from_px, v_flex};
+use super::{ActiveTheme, Corners, Theme, h_flex, mix, rems_from_px, v_flex};
 
 /// How long the filled part takes to fade when playback starts or pauses (the same as the
 /// elapsed time's fade next to the seek bar).
@@ -361,13 +361,12 @@ impl Slider {
 impl RenderOnce for Slider {
 	fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let theme = cx.theme();
-		let (bar, thumb, rest) = (theme.primary, theme.foreground, theme.primary_track);
 		let s = self.state.read(cx);
 		let filled = fraction(s.value, s.min, s.max);
 		let track = if s.vertical {
-			vertical_track(filled, bar, rest, thumb, self.disabled)
+			vertical_track(filled, self.disabled, theme)
 		} else {
-			horizontal_track(filled, bar, rest, thumb, self.disabled, self.playing)
+			horizontal_track(filled, self.disabled, self.playing, theme)
 		};
 		let slider = if s.vertical {
 			v_flex()
@@ -415,33 +414,33 @@ impl RenderOnce for Slider {
 	}
 }
 
-/// The round handle: a faint ring around a solid dot. 16 pixels across at the default size.
-fn handle(bar: Hsla, thumb: Hsla) -> gpui::Div {
+/// The handle, round except in styles with square corners: a faint ring around a solid dot. 16 pixels
+/// across at the default size.
+fn handle(theme: &Theme) -> gpui::Div {
 	div()
 		.absolute()
 		.size(rems_from_px(16.))
 		.p(px(1.))
-		.rounded_full()
-		.bg(bar.opacity(0.5))
-		.child(div().size_full().rounded_full().bg(thumb))
+		.corners_full(theme)
+		.bg(theme.bar.opacity(0.5))
+		.child(div().size_full().corners_full(theme).bg(theme.foreground))
 }
 
 /// A left-to-right track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
 fn horizontal_track(
 	filled: f32,
-	bar: Hsla,
-	rest: Hsla,
-	thumb: Hsla,
 	disabled: bool,
 	playing: Option<bool>,
+	theme: &Theme,
 ) -> AnyElement {
+	let (bar, rest) = (theme.bar, theme.primary_track);
 	let fill = div()
 		.absolute()
 		.left_0()
 		.top_0()
 		.h_full()
 		.w(relative(filled))
-		.rounded_full()
+		.corners_full(theme)
 		.bg(bar);
 	// Dimmed is halfway between the bar and the unplayed track.
 	let dimmed = mix(bar, rest, 0.5);
@@ -467,14 +466,14 @@ fn horizontal_track(
 		.relative()
 		.w_full()
 		.h(rems_from_px(6.))
-		.rounded_full()
+		.corners_full(theme)
 		.bg(rest)
 		// The part left of the handle.
 		.child(fill)
 		// Centred on the value: start at the value, then move back half the handle's width.
 		.when(!disabled, |track| {
 			track.child(
-				handle(bar, thumb)
+				handle(theme)
 					.top(rems_from_px(-5.))
 					.left(relative(filled))
 					.ml(rems_from_px(-8.)),
@@ -484,12 +483,13 @@ fn horizontal_track(
 }
 
 /// A bottom-to-top track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
-fn vertical_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
+fn vertical_track(filled: f32, disabled: bool, theme: &Theme) -> AnyElement {
+	let (bar, rest) = (theme.bar, theme.primary_track);
 	div()
 		.relative()
 		.h_full()
 		.w(rems_from_px(6.))
-		.rounded_full()
+		.corners_full(theme)
 		.bg(rest)
 		// The part below the handle.
 		.child(
@@ -499,12 +499,12 @@ fn vertical_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: boo
 				.bottom_0()
 				.w_full()
 				.h(relative(filled))
-				.rounded_full()
+				.corners_full(theme)
 				.bg(bar),
 		)
 		.when(!disabled, |track| {
 			track.child(
-				handle(bar, thumb)
+				handle(theme)
 					.left(rems_from_px(-5.))
 					.bottom(relative(filled))
 					.mb(rems_from_px(-8.)),

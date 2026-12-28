@@ -7,6 +7,8 @@
 
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, hsla, px};
 
+use super::style::Style;
+
 /// Colors and fonts for the whole app. Only the fields the views actually use are here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
@@ -15,6 +17,8 @@ pub struct Theme {
 	/// Whether the theme wants the desktop blurred behind its see-through colors (a theme
 	/// file's `"blur": true`).
 	pub blurred: bool,
+	/// How everything is drawn, apart from its colors. It goes with any colors.
+	pub style: Style,
 	/// The window's own color, painted behind everything. In translucent
 	/// themes the panels are see-through and this shows through them.
 	pub window_background: Hsla,
@@ -31,6 +35,8 @@ pub struct Theme {
 	/// A faint wash of the accent color: the unplayed part of the seek bar, the selected tab.
 	/// Use it for any "soft accent" background so they all match.
 	pub primary_track: Hsla,
+	/// Filled bars and drawings: the seek bar, switches, the visualizers in the theme's colors.
+	pub bar: Hsla,
 	/// Background of secondary controls.
 	pub secondary: Hsla,
 	/// Lines between areas.
@@ -143,6 +149,7 @@ pub const COLOR_KEYS: &[&str] = &[
 	"muted_foreground",
 	"primary",
 	"primary_track",
+	"bar",
 	"secondary",
 	"border",
 	"sidebar",
@@ -200,6 +207,7 @@ impl Theme {
 		Self {
 			dark,
 			blurred: false,
+			style: Style::STANDARD,
 			window_background,
 			background: pick("background", window_background),
 			foreground,
@@ -207,6 +215,7 @@ impl Theme {
 			muted_foreground,
 			primary,
 			primary_track,
+			bar: pick("bar", primary),
 			secondary: pick("secondary", muted),
 			border,
 			sidebar,
@@ -345,6 +354,7 @@ mod tests {
 			t.muted_foreground,
 			t.primary,
 			t.primary_track,
+			t.bar,
 			t.secondary,
 			t.border,
 			t.sidebar,

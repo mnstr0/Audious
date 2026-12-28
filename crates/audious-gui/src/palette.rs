@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::state_update::update_state;
 use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use crate::ui::{ActiveTheme, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Corners, h_flex, v_flex};
 use audious_library::settings::VisualizerPreset;
 use audious_library::{Index, Release, Searcher};
 use gpui::{
@@ -175,7 +175,11 @@ impl Palette {
 			browsing: false,
 		};
 		if mode == Mode::Theme {
-			this.original_theme = this.state.read(cx).theme_name.clone();
+			// No theme's colors are in use while a retro color is.
+			let state = this.state.read(cx);
+			if state.settings.retro_ink_shown().is_none() {
+				this.original_theme = state.theme_name.clone();
+			}
 			this.load_themes(cx);
 		}
 		if mode == Mode::ExclusiveCard {
@@ -403,8 +407,8 @@ impl Palette {
 					self.preview_theme(*t, cx);
 					self.confirmed = true;
 					update_state(&self.state, cx, |s| {
-						s.theme_name = name.clone();
-						s.settings.theme = Some(name);
+						s.settings.choose_theme(&name);
+						s.theme_name = name;
 					});
 				}
 			}
@@ -537,19 +541,16 @@ impl Palette {
 		}
 	}
 
-	/// Called when the palette closes. In theme mode without a confirmed choice, the original
-	/// theme is restored.
+	/// Called when the palette closes. In theme mode without a confirmed choice, the look
+	/// from before is restored.
 	pub fn cancel(&mut self, cx: &mut Context<Self>) {
 		if self.mode != Mode::Theme || self.confirmed {
 			return;
 		}
-		if let Some(t) = self
-			.themes
-			.iter()
-			.position(|t| t.name == self.original_theme)
-		{
-			self.preview_theme(t, cx);
-		}
+		let state = self.state.read(cx);
+		let (settings, name) = (state.settings.clone(), state.theme_name.clone());
+		theme::apply_chosen(&settings, &name, &self.themes, cx);
+		cx.refresh_windows();
 	}
 }
 
@@ -681,7 +682,7 @@ impl Render for Palette {
 					.px_2()
 					.py_1()
 					.gap_2()
-					.rounded_sm()
+					.corners_sm(&theme)
 					.text_sm()
 					.cursor_pointer()
 					.when(selected, |d| d.bg(theme.list_active))
@@ -758,7 +759,7 @@ impl Render for Palette {
 			.text_color(theme.popover_foreground)
 			.border_1()
 			.border_color(theme.border)
-			.rounded_lg()
+			.corners_lg(&theme)
 			.shadow_lg()
 			.overflow_hidden()
 			// The input binds Up/Down/Escape itself; take them first.

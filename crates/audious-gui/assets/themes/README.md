@@ -43,6 +43,7 @@ Anything else (a misspelt key, a color that isn't valid) is reported in the log
 | `muted_foreground` | Secondary text: durations, hints, labels | `foreground`, 70% opacity |
 | `primary` | Accent: the playing track, the visualizer, links | `foreground` |
 | `primary_track` | Soft accent wash: unplayed part of the seek bar | `primary`, 20% opacity |
+| `bar` | Filled bars and drawings: the seek bar, switches, the Theme visualizers | `primary` |
 | `window_background` | The window behind everything | dark grey (dark themes) or off-white (light) |
 | `background` | Main area: the track list | `window_background` |
 | `sidebar` | Side panels (library, docks) | `window_background` |

@@ -11,7 +11,7 @@ use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
 use crate::ui::keys::parse_key;
 use crate::ui::menu::shortcut_text;
-use crate::ui::{ActiveTheme, BASE_REM_PX, WindowExt, h_flex, scaled_px, v_flex};
+use crate::ui::{ActiveTheme, BASE_REM_PX, Corners, WindowExt, h_flex, scaled_px, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div};
 
 /// Width of one column of the popup, in pixels at normal size (it grows with Magnification),
@@ -409,7 +409,7 @@ fn key_box(keys: &str, cx: &App) -> impl IntoElement {
 		.flex_none()
 		.whitespace_nowrap()
 		.px_1p5()
-		.rounded_sm()
+		.corners_sm(theme)
 		.border_1()
 		.border_color(theme.border)
 		.bg(theme.muted)

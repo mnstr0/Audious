@@ -7,7 +7,7 @@ use gpui::{
 	StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, white,
 };
 
-use super::{ActiveTheme, Theme, rems_from_px};
+use super::{ActiveTheme, Corners, Theme, rems_from_px};
 
 /// Size of the track, in pixels.
 const TRACK_WIDTH: f32 = 32.0;
@@ -65,7 +65,7 @@ impl Switch {
 /// The track's color: the accent when on, a faint grey when off.
 fn track_color(checked: bool, theme: &Theme) -> Hsla {
 	if checked {
-		theme.primary
+		theme.bar
 	} else {
 		theme.muted_foreground.opacity(0.35)
 	}
@@ -84,14 +84,22 @@ impl RenderOnce for Switch {
 	fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let checked = self.checked;
 		let interactive = !self.disabled;
+		let theme = cx.theme();
+		// A hollow knob looks like a gap in the track. It is solid even in a see-through theme,
+		// where nothing would be left of it.
+		let knob = if theme.style.hollow_knobs {
+			theme.background.alpha(1.0)
+		} else {
+			white()
+		};
 		div()
 			.id(self.id)
 			.relative()
 			.flex_shrink_0()
 			.w(rems_from_px(TRACK_WIDTH))
 			.h(rems_from_px(TRACK_HEIGHT))
-			.rounded_full()
-			.bg(track_color(checked, cx.theme()))
+			.corners_full(theme)
+			.bg(track_color(checked, theme))
 			.when(self.disabled, |s| s.opacity(0.5))
 			.when(interactive, |s| s.cursor_pointer())
 			.when_some(self.on_click.filter(|_| interactive), |s, handler| {
@@ -103,8 +111,8 @@ impl RenderOnce for Switch {
 					.top(rems_from_px(KNOB_GAP))
 					.left(rems_from_px(knob_offset(checked)))
 					.size(rems_from_px(KNOB))
-					.rounded_full()
-					.bg(white()),
+					.corners_full(theme)
+					.bg(knob),
 			)
 	}
 }

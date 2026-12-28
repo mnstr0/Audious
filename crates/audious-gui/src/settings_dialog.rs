@@ -20,7 +20,7 @@ use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, Icon, Swatches, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Corners, Icon, Swatches, h_flex, v_flex};
 use crate::ui::{rems_from_px, scaled_px};
 use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
@@ -32,6 +32,7 @@ use gpui::{
 use crate::about_dialog;
 use crate::bridge;
 use crate::color_picker::{self, PickError, PickerStyle};
+use crate::retro::ink_rgb;
 use crate::state::{
 	AppState, replaygain_already_measured, replaygain_scan_blocked, replaygain_status_line,
 	rescan_blocked,
@@ -40,8 +41,8 @@ use crate::theme::{self, ColorTheme};
 use crate::visualizer::{blur_scope_rgb, visualizer_rgb};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{
-	DIM_STRONG, DIM_WEAK, LinesOptions, Repeat, ReplayGain, ScreenCorner, Settings as AppSettings,
-	UI_SCALES, VisualizerColor, clamp_dim_strength,
+	DIM_STRONG, DIM_WEAK, InterfaceStyle, LinesOptions, Repeat, ReplayGain, RetroInk, ScreenCorner,
+	Settings as AppSettings, UI_SCALES, VisualizerColor, clamp_dim_strength,
 };
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
@@ -274,7 +275,7 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 		.sidebar_width(rems_from_px(180.))
 		.sections_always_open(ctx.state.read(cx).settings.accessible_mode)
 		.page(library_page(ctx))
-		.page(appearance_page(ctx))
+		.page(appearance_page(ctx, cx))
 		.page(visualizer_page(ctx))
 		.page(customize_library_page(ctx))
 		.page(customize_playlist_page(ctx))
@@ -299,17 +300,40 @@ fn placeholder_switch(title: &'static str) -> SettingItem {
 
 // ----- Appearance -----
 
-fn appearance_page(ctx: &Ctx) -> SettingPage {
-	SettingPage::new("Appearance")
-		.group(
-			SettingGroup::new()
-				.title("Theme")
-				.description(
+fn appearance_page(ctx: &Ctx, cx: &App) -> SettingPage {
+	let settings = &ctx.state.read(cx).settings;
+	let retro = settings.style == InterfaceStyle::Retro;
+	let retro_color = settings.retro_ink_shown().is_some();
+	let retro_group = SettingGroup::new()
+		.title("Retro")
+		.item(retro_interface_item(ctx));
+	// The colors belong to the retro style, so they are only offered while it is on.
+	let retro_group = if retro {
+		retro_group.item(retro_ink_item(ctx))
+	} else {
+		retro_group
+	};
+	// The tint only changes the retro colors, not a theme's.
+	let retro_group = if retro_color {
+		retro_group.item(retro_cover_tint_item(ctx))
+	} else {
+		retro_group
+	};
+	let retro_group = if retro {
+		retro_group.item(retro_popup_tint_item(ctx))
+	} else {
+		retro_group
+	};
+	let theme_group = SettingGroup::new()
+		.title("Theme")
+			.description(
 					"The themes built into Audious, plus your own from its themes folder. Hover over a theme or move to it with \
 					 W/S or the arrow keys to preview it; click it or press F to use it.",
-				)
-				.item(theme_item(ctx)),
-		)
+			)
+			.item(theme_item(ctx));
+	SettingPage::new("Appearance")
+		.group(theme_group)
+		.group(retro_group)
 		.group(SettingGroup::new().title("Size").item(ui_scale_item(ctx)))
 		.group(
 			SettingGroup::new()
@@ -317,6 +341,89 @@ fn appearance_page(ctx: &Ctx) -> SettingPage {
 				.item(dock_item(ctx, "Show library panel", DockSide::Left))
 				.item(dock_item(ctx, "Show now-playing panel", DockSide::Right)),
 		)
+}
+
+/// The switch that draws the whole interface like an old screen, in any theme's colors.
+fn retro_interface_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.clone());
+	SettingItem::new(
+		"Retro interface",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.style == InterfaceStyle::Retro,
+			move |on, cx| change_retro(&write, cx, |settings| {
+				settings.style = if on { InterfaceStyle::Retro } else { InterfaceStyle::Standard }
+			}),
+		),
+	)
+	.description(
+		"Draw the app like an old screen, with square corners, pixel icons and monospaced text. Works with every theme.",
+	)
+}
+
+/// The row of swatches that draws the retro interface in one color instead of the theme's.
+fn retro_ink_item(ctx: &Ctx) -> SettingItem {
+	let (read, select, step) = (ctx.state.clone(), ctx.clone(), ctx.clone());
+	SettingItem::new(
+		"Color",
+		SettingField::render(move |_, cx| {
+			// No swatch is ringed while the theme's colors are used.
+			let current = read.read(cx).settings.retro_ink;
+			let chosen = RetroInk::ALL.iter().position(|&ink| Some(ink) == current);
+			let select = select.clone();
+			let colors = RetroInk::ALL
+				.map(|ink| (gpui::rgb(ink_rgb(ink)).into(), ink.label().into()))
+				.to_vec();
+			Swatches::new(colors)
+				.when_some(chosen, |swatches, index| swatches.selected(index))
+				.on_select(move |index, _, cx| {
+					change_retro(&select, cx, |settings| {
+						settings.retro_ink = Some(RetroInk::ALL[index])
+					})
+				})
+		}),
+	)
+	.description("One color on black. To use a theme's colors instead, choose a theme above.")
+	// Left and Right pick the previous or next color when the row has keyboard focus.
+	.on_step(move |forward, cx| {
+		change_retro(&step, cx, |settings| {
+			let next = settings.retro_ink.map(|ink| ink.next(forward));
+			settings.retro_ink = Some(next.unwrap_or_default())
+		})
+	})
+}
+
+/// The switch that lets the playing track's cover tint the black behind the retro color.
+fn retro_cover_tint_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.clone());
+	SettingItem::new(
+		"Tint with cover art",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.retro_cover_tint,
+			move |on, cx| change_retro(&write, cx, |settings| settings.retro_cover_tint = on),
+		),
+	)
+	.description("Give the black background a hint of the playing track's cover color.")
+}
+
+/// The switch that draws the small covers in track popups in the interface's colors.
+fn retro_popup_tint_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.clone());
+	SettingItem::new(
+		"Tint preview covers",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.retro_popup_tint,
+			move |on, cx| change_retro(&write, cx, |settings| settings.retro_popup_tint = on),
+		),
+	)
+	.description(
+		"Draw the small cover that pops up when the mouse rests on a track in the interface's colors.",
+	)
+}
+
+/// Changes a retro setting and shows the result at once.
+fn change_retro(ctx: &Ctx, cx: &mut App, change: impl FnOnce(&mut AppSettings)) {
+	update_state(&ctx.state, cx, |s| s.update_settings(change));
+	restore_theme(ctx, cx);
 }
 
 /// A row of buttons, one per magnification, to make the whole interface (text, buttons, rows
@@ -399,8 +506,11 @@ fn follow_theme_focus(ctx: &Ctx, window: &Window, cx: &mut App) {
 /// The list of themes. Each is a pressable row: a click, or F, Space or Enter once W/S or Tab
 /// reach it, applies it.
 fn theme_list(ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-	let border = cx.theme().border;
-	let current = ctx.state.read(cx).theme_name.clone();
+	let theme = cx.theme().clone();
+	let state = ctx.state.read(cx);
+	let current = state.theme_name.clone();
+	// While a retro color is used, no theme is the picked one.
+	let theme_used = state.settings.retro_ink_shown().is_none();
 	let leave = ctx.clone();
 	let rows: Vec<_> = ctx
 		.choices
@@ -408,7 +518,7 @@ fn theme_list(ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
 		.iter()
 		.enumerate()
 		.map(|(i, choice)| {
-			let picked = choice.name == current;
+			let picked = theme_used && choice.name == current;
 			theme_row(ctx, i, choice, picked, window, cx)
 		})
 		.collect();
@@ -419,9 +529,9 @@ fn theme_list(ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
 		.w_full()
 		.h(px(THEME_LIST_HEIGHT))
 		.p_1()
-		.rounded_md()
+		.corners_md(&theme)
 		.border_1()
-		.border_color(border)
+		.border_color(theme.border)
 		.child(
 			v_flex()
 				.id("theme-list")
@@ -459,7 +569,7 @@ fn theme_row(
 		.gap_2()
 		.px_2()
 		.py_1()
-		.rounded_sm()
+		.corners_sm(&theme)
 		.text_sm()
 		.cursor_pointer()
 		.when(picked, |d| d.bg(theme.list_active))
@@ -499,12 +609,13 @@ fn preview_theme(ctx: &Ctx, index: usize, cx: &mut App) {
 	}
 }
 
-/// Ends a preview: shows the theme that is actually picked again.
+/// Shows the look that is actually picked (a theme or the retro interface), such as after a
+/// preview.
 fn restore_theme(ctx: &Ctx, cx: &mut App) {
-	let current = ctx.state.read(cx).theme_name.clone();
-	if let Some(index) = ctx.choices.themes.iter().position(|t| t.name == current) {
-		preview_theme(ctx, index, cx);
-	}
+	let state = ctx.state.read(cx);
+	let (settings, name) = (state.settings.clone(), state.theme_name.clone());
+	theme::apply_chosen(&settings, &name, &ctx.choices.themes, cx);
+	cx.refresh_windows();
 }
 
 /// Switches the whole app to the theme called `name` and remembers it.
@@ -516,7 +627,7 @@ fn apply_theme(ctx: &Ctx, name: &str, cx: &mut App) {
 	cx.refresh_windows();
 	update_state(&ctx.state, cx, |s| {
 		s.theme_name = name.to_string();
-		s.settings.theme = Some(name.to_string());
+		s.settings.choose_theme(name);
 	});
 }
 
@@ -1712,7 +1823,7 @@ fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 				.gap_2()
 				.px_2()
 				.py_1()
-				.rounded_md()
+				.corners_md(&theme)
 				.bg(theme.secondary)
 				.child(
 					Icon::new(IconName::Music)

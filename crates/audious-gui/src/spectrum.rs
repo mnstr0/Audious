@@ -158,6 +158,10 @@ const CAP_THICKNESS: f32 = 2.0;
 /// The gap between the top of a bar and the bottom of its cap, in pixels, when the cap rests
 /// on the bar.
 const CAP_GAP: f32 = 1.5;
+/// Bars made of blocks, for styles with a block spectrum: the height of one block with the gap above it,
+/// and of that gap, in pixels.
+const BLOCK: f32 = 8.0;
+const BLOCK_GAP: f32 = 2.0;
 /// Room kept free at the top of the band for the caps, in pixels, so a full bar's cap still
 /// fits. Separate from the cap's thickness, so making caps thinner or thicker doesn't change
 /// how tall the bars are drawn.
@@ -516,6 +520,7 @@ pub fn paint_spectrum(
 	bounds: Bounds<Pixels>,
 	spectrum: Spectrum,
 	colors: SpectrumColors,
+	in_blocks: bool,
 	window: &mut Window,
 ) {
 	window.paint_quad(fill(bounds, colors.background()));
@@ -527,14 +532,24 @@ pub fn paint_spectrum(
 	let usable = usable_height(height);
 	let bottom = f32::from(bounds.origin.y) + height;
 	let scale = window.scale_factor();
+	let origin = f32::from(bounds.origin.x);
 	let count = spectrum.count;
-	for (i, bar) in spectrum.bars[..count].iter().enumerate() {
+	let bars = &spectrum.bars[..count];
+	if in_blocks {
+		let edges: Vec<_> = (0..count)
+			.map(|i| bar_edges(i, count, width, scale))
+			.map(|(left, right)| (origin + left, origin + right))
+			.collect();
+		paint_blocks(window, colors, bars, &edges, bottom, usable);
+		return;
+	}
+	for (i, bar) in bars.iter().enumerate() {
 		let (left, right) = bar_edges(i, count, width, scale);
 		let bar_width = right - left;
 		if bar_width <= 0.0 {
 			continue;
 		}
-		let left = f32::from(bounds.origin.x) + left;
+		let left = origin + left;
 		paint_bar(window, colors, left, bar_width, bottom, usable, bar.level);
 		if bar.cap > MIN_CAP {
 			let top = cap_top(bottom, usable, bar.cap);
@@ -543,6 +558,109 @@ pub fn paint_spectrum(
 				size(px(bar_width), px(CAP_THICKNESS)),
 			);
 			window.paint_quad(fill(cap, colors.at(bar.cap)));
+		}
+	}
+}
+
+/// Paint `bars` as stacks of blocks standing on `bottom`, like an old hi-fi's display, each cap
+/// being a single block. `edges` are the left and right edge of each bar in the window.
+///
+/// Each bar is painted whole and the gaps are then cut out of it in the background color, which
+/// takes far fewer shapes than painting every block.
+fn paint_blocks(
+	window: &mut Window,
+	colors: SpectrumColors,
+	bars: &[Bar],
+	edges: &[(f32, f32)],
+	bottom: f32,
+	usable: f32,
+) {
+	let blocks = Blocks::new(window.scale_factor());
+	let heights: Vec<usize> = bars
+		.iter()
+		.map(|bar| blocks.count(bar.level, usable))
+		.collect();
+	for ((bar, &height), &(left, right)) in bars.iter().zip(&heights).zip(edges) {
+		let bar_width = right - left;
+		if bar_width <= 0.0 {
+			continue;
+		}
+		let level = blocks.top(height) / usable;
+		paint_bar(window, colors, left, bar_width, bottom, usable, level);
+		let cap = blocks.count(bar.cap, usable);
+		if cap > height {
+			let block = Bounds::new(
+				point(px(left), px(bottom - blocks.top(cap))),
+				size(px(bar_width), px(blocks.pitch - blocks.gap)),
+			);
+			window.paint_quad(fill(block, colors.at(bar.cap)));
+		}
+	}
+	// A see-through theme's background would leave the bar showing in the gaps.
+	let gap_color = Rgba {
+		a: 1.0,
+		..colors.background()
+	};
+	let tallest = heights.iter().copied().max().unwrap_or(0);
+	for block in 1..tallest {
+		let top = bottom - block as f32 * blocks.pitch;
+		for (first, last) in taller_runs(&heights, block) {
+			let (left, right) = (edges[first].0, edges[last].1);
+			let gap = Bounds::new(
+				point(px(left), px(top)),
+				size(px(right - left), px(blocks.gap)),
+			);
+			window.paint_quad(fill(gap, gap_color));
+		}
+	}
+}
+
+/// The runs of neighbouring bars more than `block` blocks tall, as the first and last bar of
+/// each. `heights` are the bars' heights in blocks.
+fn taller_runs(heights: &[usize], block: usize) -> Vec<(usize, usize)> {
+	let mut runs: Vec<(usize, usize)> = Vec::new();
+	for (i, &height) in heights.iter().enumerate() {
+		if height <= block {
+			continue;
+		}
+		match runs.last_mut() {
+			Some((_, last)) if *last + 1 == i => *last = i,
+			_ => runs.push((i, i)),
+		}
+	}
+	runs
+}
+
+/// The sizes of the blocks a bar is stacked from, in whole screen pixels so that every block
+/// looks the same.
+struct Blocks {
+	/// From the bottom of one block to the bottom of the next.
+	pitch: f32,
+	/// The empty part at the top of each.
+	gap: f32,
+}
+
+impl Blocks {
+	/// The blocks on a screen with `scale` screen pixels per GPUI pixel.
+	fn new(scale: f32) -> Self {
+		let whole = |pixels: f32| (pixels * scale).round().max(1.0) / scale;
+		Self {
+			pitch: whole(BLOCK),
+			gap: whole(BLOCK_GAP),
+		}
+	}
+
+	/// How many whole blocks fit under a bar or cap at `level` (0 to 1 of `usable` pixels).
+	fn count(&self, level: f32, usable: f32) -> usize {
+		(level * usable / self.pitch) as usize
+	}
+
+	/// How high the top of block number `block` is (the lowest is 1), in pixels.
+	fn top(&self, block: usize) -> f32 {
+		if block == 0 {
+			0.0
+		} else {
+			block as f32 * self.pitch - self.gap
 		}
 	}
 }
@@ -628,6 +746,35 @@ mod tests {
 			.into_iter()
 			.map(level_from_db)
 			.collect()
+	}
+
+	#[test]
+	fn blocks_are_whole_screen_pixels_and_fill_the_band() {
+		for scale in [1.0, 1.25, 1.5, 2.0] {
+			let blocks = Blocks::new(scale);
+			for length in [blocks.pitch, blocks.gap] {
+				let screen = length * scale;
+				assert!(
+					(screen - screen.round()).abs() < 1e-3,
+					"{screen} at {scale}"
+				);
+			}
+			assert!(blocks.gap < blocks.pitch / 2.0, "more block than gap");
+			assert_eq!(blocks.count(0.0, 200.0), 0);
+			let full = blocks.count(1.0, 200.0) as f32 * blocks.pitch;
+			assert!(full <= 200.0 && 200.0 - full < blocks.pitch);
+			assert_eq!(blocks.top(0), 0.0);
+			assert!((blocks.top(3) - blocks.top(2) - blocks.pitch).abs() < 1e-3);
+		}
+	}
+
+	#[test]
+	fn gaps_are_cut_only_across_bars_that_are_taller() {
+		let heights = [3, 5, 1, 2, 4];
+		assert_eq!(taller_runs(&heights, 1), [(0, 1), (3, 4)]);
+		assert_eq!(taller_runs(&heights, 3), [(1, 1), (4, 4)]);
+		assert_eq!(taller_runs(&heights, 5), []);
+		assert_eq!(taller_runs(&[], 1), []);
 	}
 
 	fn band_of(hz: f32) -> usize {

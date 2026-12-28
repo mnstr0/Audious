@@ -26,7 +26,7 @@ use crate::format;
 use crate::now_playing::{image_format, release_cover};
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
-use crate::ui::{ActiveTheme, IconName, h_flex, rems_from_px, v_flex};
+use crate::ui::{ActiveTheme, Corners, IconName, h_flex, rems_from_px, v_flex};
 
 /// The smallest the cover square gets, in logical pixels (about an inch on a normal screen).
 /// Usually it is bigger: as tall as the text beside it (see [`cover_side`]).
@@ -76,6 +76,7 @@ impl TrackPopup {
 		let s = state.read(cx);
 		let lines = popup_lines(path, s.track(path));
 		let cache = CoverCache::new(s.settings.cover_cache_mb);
+		let tint = s.settings.retro_popup_tint;
 		let line_height = f32::from(window.rem_size()) * TEXT_SIZE * LINE_HEIGHT;
 		let cover_side = cover_side(lines.len(), line_height);
 		// The cover is drawn in physical pixels, so a sharp copy depends on the screen's scale.
@@ -88,7 +89,7 @@ impl TrackPopup {
 				cover_side,
 				shown: false,
 			};
-			popup.load_cover(cache, path, cover_pixels, cx);
+			popup.load_cover(cache, path, cover_pixels, tint, cx);
 			popup.show_after_extra_delay(cx);
 			// Free the cover's texture on the graphics card once the popup closes.
 			cx.on_release(|popup: &mut Self, cx| {
@@ -116,16 +117,26 @@ impl TrackPopup {
 	}
 
 	/// Read and decode the cover of `path` on a background thread (it may be on a network share),
-	/// then show it.
+	/// then show it. With `tint`, styles that draw these covers in two colors do so.
 	fn load_cover(
 		&self,
 		cache: CoverCache,
 		path: PathBuf,
 		cover_pixels: f32,
+		tint: bool,
 		cx: &mut Context<Self>,
 	) {
 		// GPUI decodes images with its SVG renderer; a closure carries it to the background thread.
 		let renderer = cx.svg_renderer();
+		// Some styles draw these small covers in two colors: the lighter one for the
+		// bright parts, so that a light theme doesn't turn them into negatives.
+		let theme = cx.theme();
+		let (light, dark) = if theme.dark {
+			(theme.bar, theme.background)
+		} else {
+			(theme.background, theme.bar)
+		};
+		let inked = (tint && theme.style.two_color_covers).then_some((light, dark));
 		let load = cx.background_executor().spawn(async move {
 			let art = cache.cover_art(&path)?;
 			let image = Image::from_bytes(image_format(art.mime.as_deref()), art.data);
@@ -133,7 +144,12 @@ impl TrackPopup {
 				// Keep only the smallest copy that still fills the square: a large cover would
 				// otherwise use megabytes of memory for a thumbnail.
 				Ok(full) => {
-					cover::for_box(&cover::with_smaller_copies(full), cover_pixels).cloned()
+					let copies = cover::with_smaller_copies(full);
+					let image = cover::for_box(&copies, cover_pixels)?;
+					match inked {
+						Some((light, dark)) => cover::in_two_colors(image, light, dark),
+						None => Some(image.clone()),
+					}
 				}
 				Err(e) => {
 					log::warn!("cover art for {}: {e}", path.display());
@@ -174,7 +190,7 @@ impl Render for TrackPopup {
 			.flex()
 			.items_center()
 			.justify_center()
-			.rounded_md()
+			.corners_md(theme)
 			.overflow_hidden()
 			.bg(theme.muted)
 			.map(|d| match &self.cover {
@@ -211,7 +227,7 @@ impl Render for TrackPopup {
 			.border_1()
 			.border_color(theme.border)
 			.shadow_md()
-			.rounded_md()
+			.corners_md(theme)
 			.p_2()
 			.gap_3()
 			// The cover is as tall as the text, unless the text has only a line or two; then

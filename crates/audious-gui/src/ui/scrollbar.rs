@@ -27,7 +27,7 @@ use gpui::{
 	UniformListScrollHandle, Window, canvas, div, point, px,
 };
 
-use super::ActiveTheme;
+use super::{ActiveTheme, Corners};
 
 /// How wide the clickable strip is, in pixels.
 const BAR_WIDTH: f32 = 16.0;
@@ -396,7 +396,7 @@ impl RenderOnce for Scrollbar {
 					.absolute()
 					.top_0()
 					.bottom_0()
-					.rounded_full()
+					.corners_full(cx.theme())
 					.with_animation(
 						(ElementId::from((self.id.clone(), "rut")), to.name()),
 						Animation::new(fade),
@@ -410,7 +410,7 @@ impl RenderOnce for Scrollbar {
 					.absolute()
 					.top(px(thumb.top))
 					.h(px(thumb.len))
-					.rounded_full()
+					.corners_full(cx.theme())
 					.with_animation(
 						// A new id each time the level changes, which restarts the fade.
 						(self.id, to.name()),

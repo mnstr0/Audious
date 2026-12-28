@@ -19,7 +19,9 @@ use crate::state::{AppState, Transport};
 use crate::state_update::update_state;
 use crate::ui::button::Button;
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
-use crate::ui::{ActiveTheme, IconName, Scrollbar, focus_line, h_flex, rems_from_px, v_flex};
+use crate::ui::{
+	ActiveTheme, Corners, IconName, Scrollbar, focus_line, h_flex, rems_from_px, v_flex,
+};
 use crate::workspace::dock_heading;
 use gpui::{
 	App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -98,7 +100,7 @@ impl Render for DraggedPlaylist {
 			.px_2()
 			.py_0p5()
 			.text_sm()
-			.rounded_sm()
+			.corners_sm(theme)
 			.bg(theme.list_active)
 			.text_color(theme.foreground)
 			.border_1()

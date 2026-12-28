@@ -29,7 +29,7 @@ use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::window_frame::SHADOW;
 use crate::ui::{
-	ActiveTheme, BASE_REM_PX, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix,
+	ActiveTheme, BASE_REM_PX, Corners, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix,
 	rems_from_px, spotlight_anchor, v_flex,
 };
 use gpui::{
@@ -336,7 +336,7 @@ fn with_active_dot(
 				.right_0()
 				.flex()
 				.justify_center()
-				.child(div().size(px(4.)).rounded_full().with_animation(
+				.child(div().size(px(4.)).corners_full(theme).with_animation(
 					(name, usize::from(playing)),
 					Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
 					move |dot, progress| dot.bg(mix(from, to, progress)),

@@ -482,7 +482,7 @@ impl RenderOnce for Button {
 					b.px(size.padding_x())
 				}
 			})
-			.rounded(self.radius)
+			.when(!cx.theme().style.square_corners, |b| b.rounded(self.radius))
 			.line_height(relative(1.25))
 			.whitespace_nowrap()
 			.map(|b| match size {

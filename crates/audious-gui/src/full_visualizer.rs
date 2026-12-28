@@ -21,7 +21,7 @@ use audious_library::settings::ScreenCorner;
 use crate::layout::LayoutClass;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::ui::marquee::looping_marquee;
-use crate::ui::{ActiveTheme, IconName, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Corners, IconName, h_flex, v_flex};
 use crate::workspace::glow;
 
 /// How long the card takes to fade in, and again to fade out.
@@ -226,7 +226,7 @@ pub fn card(
 		.flex()
 		.items_center()
 		.justify_center()
-		.rounded_md()
+		.corners_md(theme)
 		.overflow_hidden()
 		.bg(theme.muted)
 		.map(|d| match details.cover {
@@ -303,7 +303,7 @@ pub fn card(
 		.max_w(max_width)
 		.gap_4()
 		.p_3()
-		.rounded_lg()
+		.corners_lg(theme)
 		.border_1()
 		.border_color(theme.border)
 		.bg(theme.popover.opacity(0.85))

@@ -153,7 +153,7 @@ pub fn visualizer_rgb(color: VisualizerColor, custom_rgb: Option<u32>) -> u32 {
 /// The Theme Blur Scope colors, from the theme.
 fn theme_scope_colors(cx: &App) -> ScopeColors {
 	ScopeColors {
-		wave: cx.theme().primary,
+		wave: cx.theme().bar,
 		trail: None,
 		background: None,
 	}
@@ -174,7 +174,7 @@ struct LampColors {
 fn theme_lava_colors(cx: &App) -> LampColors {
 	let theme = cx.theme();
 	LampColors {
-		wax: WaxColors::Accent(theme.primary),
+		wax: WaxColors::Accent(theme.bar),
 		dark: theme.dark,
 		background: None,
 	}
@@ -184,7 +184,7 @@ fn theme_lava_colors(cx: &App) -> LampColors {
 fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	let theme = cx.theme();
 	SpectrumColors::TwoColor {
-		bar: theme.primary,
+		bar: theme.bar,
 		background: theme.sidebar,
 	}
 }
@@ -212,7 +212,7 @@ fn theme_canyon_colors(cx: &App) -> CanyonColors {
 	let theme = cx.theme();
 	CanyonColors::Theme {
 		band: theme.sidebar,
-		accent: theme.primary,
+		accent: theme.bar,
 	}
 }
 
@@ -221,7 +221,7 @@ fn theme_earth_colors(cx: &App) -> EarthColors {
 	let theme = cx.theme();
 	EarthColors::Theme {
 		band: theme.sidebar,
-		accent: theme.primary,
+		accent: theme.bar,
 	}
 }
 
@@ -249,7 +249,7 @@ fn theme_lines_colors(cx: &App) -> LinesColors {
 	let theme = cx.theme();
 	LinesColors::Theme {
 		band: theme.sidebar,
-		accent: theme.primary,
+		accent: theme.bar,
 	}
 }
 
@@ -681,11 +681,12 @@ impl VisualizerPanel {
 		let spectrum = self.spectrum;
 		// Another handle to the same width (copying the pointer, not making a second width).
 		let band_width = Rc::clone(&self.band_width);
+		let in_blocks = cx.theme().style.block_spectrum;
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
 				band_width.set(f32::from(bounds.size.width));
-				paint_spectrum(bounds, spectrum, colors, window)
+				paint_spectrum(bounds, spectrum, colors, in_blocks, window)
 			},
 		)
 		.size_full()

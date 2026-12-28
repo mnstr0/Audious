@@ -26,6 +26,7 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 
 - Fast library scan (incremental, parallel) and fuzzy search by artist, release and title
 - Playlist tabs saved as M3U8 and restored between sessions
+- The playing track's row fills up as it plays
 - Import M3U/M3U8, PLS, XSPF, ASX, WPL and Audacious `.audpl` playlists; export to the formats Audacious can save
 - Bring over all your Audacious playlists and its music folder in one step (**File → Import Audacious Playlists and Library**)
 
@@ -35,6 +36,7 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 - Lyrics from the file's tags or a `.lrc` / `.txt` next to it; synced lyrics scroll along with the song (press `L`)
 - Many music visualizers: scopes, spectrum analysers, ASCII art and more
 - **Dynamic theme:** the whole window takes its colors from the playing track's cover, so a warm sleeve gives a warm player. New installs start in **Dynamic Dark**; the Dynamic visualizers follow the cover too
+- **Retro interface:** switch it on in Settings → Appearance to draw the whole app like an old screen, with monospaced text, square corners, pixel icons and a spectrum made of blocks. It works with every theme, or in one color on black, lightly tinted by the cover if you like: amber, green, cyan, blue, indigo, violet, pink, red or white
 - Built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, or [your own](#configuration-and-data)
 - **Portrait mode:** a window taller than it is wide stacks visualizer, playlist and now-playing strip, so the playlist keeps its full width
 - **Miniplayer:** a small square of release art; the track details, seek bar and buttons fade in when you move the mouse over it (`Ctrl+Shift+M`, or double-click the now-playing cover)

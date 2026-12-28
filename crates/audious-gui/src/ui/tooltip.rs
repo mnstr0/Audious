@@ -9,8 +9,8 @@ use gpui::{
 	Render, SharedString, Styled, Window, div,
 };
 
-use super::ActiveTheme;
 use super::menu::binding_text;
+use super::{ActiveTheme, Corners};
 
 /// Builds a tooltip's content each time it is drawn.
 type BuildContent = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -104,7 +104,7 @@ impl Render for Tooltip {
 			.border_1()
 			.border_color(theme.border)
 			.shadow_md()
-			.rounded_md()
+			.corners_md(theme)
 			.py_0p5()
 			.px_2()
 			.text_sm()

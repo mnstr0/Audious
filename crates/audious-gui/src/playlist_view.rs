@@ -14,9 +14,9 @@ use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::notification::Notification;
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
-	ActiveTheme, BASE_REM_PX, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar,
-	TabHover, TabMove, Theme, WindowExt, edge_scroll_speed, focus_line, h_flex, rems_from_px,
-	scrolled_by, v_flex,
+	ActiveTheme, BASE_REM_PX, Corners, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab,
+	TabBar, TabHover, TabMove, Theme, WindowExt, edge_scroll_speed, focus_line, h_flex,
+	rems_from_px, scrolled_by, v_flex,
 };
 use gpui::{
 	Anchor, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, DispatchPhase, Entity,
@@ -31,7 +31,9 @@ use crate::actions::*;
 use crate::bridge::PositionTick;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::{AppState, RowsChanged, Transport, index_after_move, neighbour_tab};
+use crate::state::{
+	AppState, RowsChanged, SEEK_STEPS, Transport, index_after_move, neighbour_tab, seek_step,
+};
 use crate::track_popup::TrackPopup;
 use crate::workspace::{glow, half_lit};
 
@@ -65,6 +67,11 @@ fn is_striped(row: usize) -> bool {
 fn stripe_tint(foreground: Hsla) -> Hsla {
 	foreground.opacity(STRIPE_STRENGTH)
 }
+
+/// How strongly the filled part of the playing row is tinted. It is laid over
+/// whatever is behind it, so it also shows on a selected row.
+const ROW_FILL_STRENGTH: f32 = 0.22;
+
 /// Widths of the DISC and TRACK columns, shared by the header and the rows so they line up.
 const DISC_WIDTH: f32 = 40.0;
 const TRACK_WIDTH: f32 = 48.0;
@@ -323,18 +330,31 @@ struct DrawnState {
 	playing_row: Option<usize>,
 	left_row: Option<usize>,
 	transport: Transport,
+	/// How far the playing row is filled, in the seek bar's steps so the two move together. 0
+	/// while another playlist is playing.
+	row_fill: u32,
+	/// How far the row on `left_row` is filled: where the playlist will carry on from.
+	left_fill: u32,
 }
 
 impl DrawnState {
 	fn of(s: &AppState) -> Self {
+		let playing_row = s.playing_row(s.session.active);
 		Self {
 			active: s.session.active,
 			playlist_count: s.session.playlists.len(),
 			edits: s.edits(),
 			playing_playlist: s.playing_playlist,
-			playing_row: s.playing_row(s.session.active),
+			playing_row,
 			left_row: s.left_row(s.session.active),
 			transport: s.transport,
+			row_fill: match playing_row {
+				Some(_) => seek_step(s.position, s.duration),
+				None => 0,
+			},
+			left_fill: s
+				.left_position(s.session.active)
+				.map_or(0, |(position, length)| seek_step(position, length)),
 		}
 	}
 }
@@ -1971,7 +1991,7 @@ impl PlaylistView {
 			.bg(theme.table_active)
 			.border_1()
 			.border_color(theme.primary)
-			.rounded_md()
+			.corners_md(theme)
 			.shadow_lg()
 			// See-through, so the drop line and the rows beneath stay visible.
 			.opacity(0.75);
@@ -1982,7 +2002,7 @@ impl PlaylistView {
 					.top(px(-8.))
 					.right(px(-8.))
 					.px_1p5()
-					.rounded_full()
+					.corners_full(theme)
 					.bg(theme.primary)
 					.text_color(theme.background)
 					.text_xs()
@@ -2099,9 +2119,32 @@ impl PlaylistView {
 					(playing.then_some(pulse), transport)
 				};
 				let number = show_position.then_some(row);
-				track_row(number, text, pulse, transport, theme, &fonts, slide)
+				// The part played so far, behind the row's text. A paused track, and one the
+				// playlist was left on, stay filled up to where they will carry on.
+				let steps = if playing {
+					self.drawn.row_fill
+				} else if left_row == Some(row) {
+					self.drawn.left_fill
+				} else {
+					0
+				};
+				let fill = (steps > 0).then(|| {
+					div()
+						.absolute()
+						.top_0()
+						.left_0()
+						.h_full()
+						.w(relative(steps as f32 / SEEK_STEPS))
+						.bg(theme.bar.opacity(ROW_FILL_STRENGTH))
+				});
+				div()
 					.id(("row", row))
 					.relative()
+					.w_full()
+					.children(fill)
+					.child(track_row(
+						number, text, pulse, transport, theme, &fonts, slide,
+					))
 					.when(dragging, |d| d.cursor_grabbing())
 					.when(!dragging, |d| d.cursor_default())
 					// Painted first: selection and hover below replace it.
@@ -2998,7 +3041,24 @@ mod tests {
 			playing_row: row,
 			left_row: None,
 			transport: Transport::Playing,
+			row_fill: 0,
+			left_fill: 0,
 		}
+	}
+
+	#[test]
+	fn the_playing_row_fills_in_step_with_the_seek_bar() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.new_playlist("A", vec!["/a".into()]);
+		s.new_playlist("B", vec!["/b".into()]);
+		s.play_playlist(0, 0);
+		s.position = Duration::from_secs(50);
+		s.duration = Some(Duration::from_secs(200));
+		s.session.active = 0;
+		assert_eq!(DrawnState::of(&s).row_fill, 250);
+		// With another playlist shown there is no row to fill, so nothing to redraw.
+		s.session.active = 1;
+		assert_eq!(DrawnState::of(&s).row_fill, 0);
 	}
 
 	#[test]

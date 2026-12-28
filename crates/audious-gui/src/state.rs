@@ -2049,6 +2049,16 @@ impl AppState {
 		}
 		self.session.playlists.get(playlist)?.last_played_row()
 	}
+
+	/// How far into the track on [`Self::left_row`] `playlist` was left, and how long that
+	/// track is (`None` for a file that isn't in the library).
+	pub fn left_position(&self, playlist: usize) -> Option<(Duration, Option<Duration>)> {
+		let row = self.left_row(playlist)?;
+		let playlist = self.session.playlists.get(playlist)?;
+		let position = Duration::from_millis(playlist.last_played.as_ref()?.position_ms);
+		let length = self.track(&playlist.tracks[row]).map(|t| t.duration());
+		Some((position, length))
+	}
 }
 
 /// Whether two track lists hold the same files, ignoring their order (each file must appear
@@ -3050,6 +3060,8 @@ mod tests {
 			"clamped at the end"
 		);
 		assert_eq!(seek_step(Duration::from_secs(5), None), 0, "unknown length");
+		let empty = Some(Duration::ZERO);
+		assert_eq!(seek_step(Duration::from_secs(5), empty), 0, "no length");
 	}
 
 	#[test]
@@ -3264,6 +3276,27 @@ mod tests {
 		assert_eq!(s.left_row(0), Some(2), "A was left on its third track");
 		assert_eq!(s.left_row(1), None, "B is the one playing now");
 		assert_eq!(s.playing_row(0), None, "A's row is not the playing one");
+	}
+
+	#[test]
+	fn the_left_track_keeps_its_position_and_length() {
+		let mut s = playing_a_at_42s(1);
+		assert_eq!(s.left_position(0), None, "A is the one playing");
+		s.play_playlist(1, 0);
+		let at = Duration::from_secs(42);
+		assert_eq!(s.left_position(0), Some((at, None)), "not in the library");
+		let track = Track {
+			path: "/m/b.flac".into(),
+			duration_ms: 172_000,
+			..Default::default()
+		};
+		s.set_library(LoadedLibrary::new(Arc::new(Index::new(
+			vec![],
+			vec![track],
+		))));
+		let length = Duration::from_secs(172);
+		assert_eq!(s.left_position(0), Some((at, Some(length))));
+		assert_eq!(s.left_position(1), None, "B is the one playing now");
 	}
 
 	#[test]
