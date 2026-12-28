@@ -416,6 +416,7 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		s.right_dock.visible,
 		Box::new(ToggleNowPlaying),
 	)
+	.menu_with_check("Seek Bar", s.show_seek_bar, Box::new(ToggleSeekBar))
 	.menu_with_check(
 		"Seek Bar at Top",
 		s.seek_bar_at_top,

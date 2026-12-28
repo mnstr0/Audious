@@ -147,6 +147,8 @@ pub struct Settings {
 	/// Portrait windows only: library strip height in pixels, once the user has dragged it.
 	/// `None` uses a share of the window height.
 	pub portrait_library_height: Option<f32>,
+	/// Show the seek bar in the normal window (the miniplayer always has its own). On by default.
+	pub show_seek_bar: bool,
 	/// Show the seek bar right under the toolbar instead of at the bottom of the window.
 	pub seek_bar_at_top: bool,
 	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
@@ -748,6 +750,7 @@ impl Default for Settings {
 			full_screen_info_corner: ScreenCorner::default(),
 			now_playing_strip_height: None,
 			portrait_library_height: None,
+			show_seek_bar: true,
 			seek_bar_at_top: false,
 			show_position_column: true,
 			show_playlist_tabs: true,
@@ -1214,6 +1217,7 @@ mod tests {
 			VisualizerPreset::ThemeBlurScope,
 			"theme blur scope unless another preset was chosen"
 		);
+		assert!(s.show_seek_bar, "the seek bar shows unless hidden");
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
 		assert_eq!(s.ui_scale(), 1.0, "the interface starts at normal size");

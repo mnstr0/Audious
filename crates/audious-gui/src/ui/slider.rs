@@ -199,6 +199,12 @@ impl SliderState {
 		}
 	}
 
+	/// Handle a turn of the mouse wheel (or a touchpad scroll) meant for this slider. Also lets
+	/// other code pass on scrolling that happened elsewhere in the window.
+	pub fn wheel(&mut self, delta: &ScrollDelta, cx: &mut Context<Self>) {
+		self.scroll(wheel_notches(delta), cx);
+	}
+
 	/// The mouse wheel turned over the slider by `notches` (positive raises the value, see
 	/// [`wheel_notches`]). Each whole notch moves the value by the wheel step and reports it as
 	/// final.
@@ -404,8 +410,7 @@ impl RenderOnce for Slider {
 						window.refresh();
 					})
 					.on_scroll(move |event, window, cx| {
-						let notches = wheel_notches(&event.delta);
-						wheel.update(cx, |s, cx| s.scroll(notches, cx));
+						wheel.update(cx, |s, cx| s.wheel(&event.delta, cx));
 						// The wheel was meant for the slider, not for a panel scrolling behind it.
 						cx.stop_propagation();
 						window.refresh();

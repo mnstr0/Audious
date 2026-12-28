@@ -38,6 +38,7 @@ struct MenuState {
 	library: bool,
 	playlists: bool,
 	now_playing: bool,
+	seek_bar: bool,
 	seek_bar_at_top: bool,
 	visualizer: bool,
 	visualizer_60fps: bool,
@@ -53,6 +54,7 @@ impl MenuState {
 			library: s.left_dock.visible && s.left_panel == LeftPanel::Library,
 			playlists: s.left_dock.visible && s.left_panel == LeftPanel::Playlists,
 			now_playing: s.right_dock.visible,
+			seek_bar: s.show_seek_bar,
 			seek_bar_at_top: s.seek_bar_at_top,
 			visualizer: s.visualizer,
 			visualizer_60fps: s.visualizer_60fps,
@@ -234,6 +236,10 @@ fn view_menu(state: MenuState) -> Menu {
 				ToggleNowPlaying,
 			),
 			MenuItem::action(
+				show_hide(state.seek_bar, "Hide Seek Bar", "Show Seek Bar"),
+				ToggleSeekBar,
+			),
+			MenuItem::action(
 				show_hide(
 					state.seek_bar_at_top,
 					"Move Seek Bar to Bottom",
@@ -290,6 +296,7 @@ mod tests {
 			library: false,
 			playlists: false,
 			now_playing: false,
+			seek_bar: false,
 			seek_bar_at_top: false,
 			visualizer: false,
 			visualizer_60fps: false,
@@ -306,6 +313,7 @@ mod tests {
 			library: true,
 			playlists: true,
 			now_playing: true,
+			seek_bar: true,
 			seek_bar_at_top: true,
 			visualizer: true,
 			visualizer_60fps: true,
@@ -396,6 +404,8 @@ mod tests {
 			"Turn Exclusive (Bit-Perfect) Output On"
 		);
 		assert_eq!(name_for(all_off(), "ToggleVisualizer"), "Show Visualizer");
+		assert_eq!(name_for(all_on(), "ToggleSeekBar"), "Hide Seek Bar");
+		assert_eq!(name_for(all_off(), "ToggleSeekBar"), "Show Seek Bar");
 		assert_eq!(
 			name_for(all_on(), "ToggleSeekBarPosition"),
 			"Move Seek Bar to Bottom"
@@ -421,6 +431,7 @@ mod tests {
 			"ToggleLibrary",
 			"TogglePlaylists",
 			"ToggleNowPlaying",
+			"ToggleSeekBar",
 			"ToggleSeekBarPosition",
 			"ToggleVisualizer",
 			"ToggleVisualizerFpsLimit",

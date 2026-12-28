@@ -34,13 +34,13 @@ use crate::ui::{
 };
 use gpui::{
 	Anchor, Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
-	CursorStyle, Decorations, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths,
-	FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveElement,
-	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit,
-	ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString, Size,
-	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Subscription,
-	Task, Window, WindowControlArea, anchored, black, canvas, deferred, div, ease_in_out, img,
-	prelude::FluentBuilder, px, transparent_black,
+	CursorStyle, Decorations, DismissEvent, DispatchPhase, DragMoveEvent, EmptyView, Entity,
+	ExternalPaths, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource,
+	InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render,
+	ScrollEvent, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled,
+	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, anchored, black,
+	canvas, deferred, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -1304,7 +1304,7 @@ impl Workspace {
 		let s = self.state.read(cx);
 		let position = self.seek_preview.unwrap_or(s.position);
 		let duration = s.duration;
-		let enabled = s.now.is_some() && duration.is_some_and(|d| !d.is_zero());
+		let enabled = can_seek(s);
 		let playing = s.transport == Transport::Playing;
 		// The label right of the seek bar: the time left, or the track's length.
 		let remaining = if self.show_remaining && s.now.is_some() {
@@ -3067,6 +3067,13 @@ impl Workspace {
 		});
 	}
 
+	/// Show or hide the seek bar. Seeking with the keyboard or Alt + scroll works either way.
+	fn toggle_seek_bar(&mut self, _: &ToggleSeekBar, _: &mut Window, cx: &mut Context<Self>) {
+		update_state(&self.state, cx, |s| {
+			s.settings.show_seek_bar = !s.settings.show_seek_bar
+		});
+	}
+
 	/// Move the seek bar between the bottom of the window and just under the toolbar.
 	fn toggle_seek_bar_position(
 		&mut self,
@@ -3357,6 +3364,29 @@ impl Workspace {
 		}
 	}
 
+	/// An invisible layer that makes Alt + scroll anywhere in the window work like scrolling on
+	/// the seek bar. It listens in the capture phase, which runs before the lists and sliders
+	/// under the mouse see the scroll, and stops it there so they don't move as well.
+	fn render_alt_scroll_seek(&self) -> impl IntoElement {
+		let (state, seek) = (self.state.clone(), self.seek.clone());
+		canvas(
+			|_, _, _| {},
+			move |_, _, window, _| {
+				window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+					if phase == DispatchPhase::Capture
+						&& scroll_seeks(&event.modifiers)
+						&& can_seek(state.read(cx))
+					{
+						seek.update(cx, |slider, cx| slider.wheel(&event.delta, cx));
+						cx.stop_propagation();
+					}
+				});
+			},
+		)
+		.absolute()
+		.size_0()
+	}
+
 	fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			if s.now.is_none() {
@@ -3421,7 +3451,8 @@ impl Render for Workspace {
 				}
 				LayoutClass::Portrait => self.render_stacked(window, cx),
 			};
-			let at_top = self.state.read(cx).settings.seek_bar_at_top;
+			let settings = &self.state.read(cx).settings;
+			let (show_seek_bar, at_top) = (settings.show_seek_bar, settings.seek_bar_at_top);
 			let top_bars_height = self.top_bars_height.clone();
 			v_flex()
 				.size_full()
@@ -3431,7 +3462,9 @@ impl Render for Workspace {
 						.flex_shrink_0()
 						.child(self.render_menu_bar(cx))
 						// At the top, the seek bar sits between the menus and the toolbar.
-						.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
+						.when(show_seek_bar && at_top, |d| {
+							d.child(self.render_seek_bar(true, cx))
+						})
 						.child(self.render_toolbar(cx))
 						// Measures the bars above, so notifications start below the window
 						// buttons and the volume slider instead of covering them.
@@ -3446,7 +3479,9 @@ impl Render for Workspace {
 				)
 				.children(self.render_visualizer(window, cx))
 				.child(panels)
-				.when(!at_top, |d| d.child(self.render_seek_bar(false, cx)))
+				.when(show_seek_bar && !at_top, |d| {
+					d.child(self.render_seek_bar(false, cx))
+				})
 				.child(self.render_status_bar(cx))
 		});
 
@@ -3561,6 +3596,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::focus_playlist_tabs))
 			.on_action(cx.listener(Self::open_menu_bar))
 			.on_action(cx.listener(Self::toggle_now_playing))
+			.on_action(cx.listener(Self::toggle_seek_bar))
 			.on_action(cx.listener(Self::toggle_seek_bar_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(Self::toggle_visualizer_fps_limit))
@@ -3633,6 +3669,7 @@ impl Render for Workspace {
 			)
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
+			.child(self.render_alt_scroll_seek())
 			.children(contents)
 			.when(full_visualizer, |d| {
 				d.child(self.render_full_visualizer(window, cx))
@@ -3669,6 +3706,16 @@ impl Render for Workspace {
 			// Last, so dialogs and notifications sit above everything, the palette included.
 			.child(self.overlay.clone())
 	}
+}
+
+/// Whether the seek bar can be used: a track is loaded and its length is known.
+fn can_seek(s: &AppState) -> bool {
+	s.now.is_some() && s.duration.is_some_and(|d| !d.is_zero())
+}
+
+/// Whether scrolling with these keys held seeks, wherever the mouse is: Alt and nothing else.
+fn scroll_seeks(held: &Modifiers) -> bool {
+	*held == Modifiers::alt()
 }
 
 /// The note shown after Playlist ▸ Remove Duplicates took `removed` tracks out of `playlist`.
@@ -3770,6 +3817,17 @@ mod tests {
 			..Default::default()
 		};
 		assert_eq!(ticked(&settings), [Output::ExclusiveCard("mac".into())]);
+	}
+
+	#[test]
+	fn only_alt_on_its_own_makes_scrolling_seek() {
+		assert!(scroll_seeks(&Modifiers::alt()));
+		assert!(!scroll_seeks(&Modifiers::default()));
+		assert!(!scroll_seeks(&Modifiers::shift()));
+		assert!(!scroll_seeks(&Modifiers {
+			shift: true,
+			..Modifiers::alt()
+		}));
 	}
 
 	#[test]
