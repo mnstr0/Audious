@@ -65,7 +65,7 @@ impl Palette {
 
 /// How high the camera flies over a deep canyon, compared with [`Land::walls`]. Most of the rim is
 /// a little lower than that, so this looks just over it.
-const OVER_WALLS: f32 = 1.15;
+const OVER_WALLS: f32 = 1.19;
 
 /// The shape of one scene's land, and how the camera sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -292,15 +292,9 @@ impl Spectrum {
 		}
 	}
 
-	/// How tall the bars are `along` the picture (0 its left edge, 1 its right), from 0 to 1,
-	/// running straight from the middle of each bar to the middle of the next.
-	pub fn level_at(&self, along: f32) -> f32 {
-		let last = self.count - 1;
-		let place = (along * self.count as f32 - 0.5).clamp(0.0, last as f32);
-		let left = place as usize;
-		let right = (left + 1).min(last);
-		let (a, b) = (self.bars[left].level, self.bars[right].level);
-		a + (b - a) * (place - left as f32)
+	/// How tall each of the first `N` bars is, from 0 to 1.
+	pub fn levels<const N: usize>(&self) -> [f32; N] {
+		std::array::from_fn(|i| self.bars[i].level)
 	}
 
 	/// Whether every bar and cap has sunk to the bottom, so there is nothing left to animate.
@@ -309,6 +303,19 @@ impl Spectrum {
 			.iter()
 			.all(|bar| bar.level <= 0.0 && bar.cap <= 0.0)
 	}
+}
+
+/// How tall bars of these `levels` are `along` the picture (0 its left edge, 1 its right), running
+/// straight from the middle of each bar to the middle of the next.
+pub fn level_at(levels: &[f32], along: f32) -> f32 {
+	let Some(last) = levels.len().checked_sub(1) else {
+		return 0.0;
+	};
+	let place = (along * levels.len() as f32 - 0.5).clamp(0.0, last as f32);
+	let left = place as usize;
+	let right = (left + 1).min(last);
+	let (a, b) = (levels[left], levels[right]);
+	a + (b - a) * (place - left as f32)
 }
 
 /// How many bars fit in a band `width` pixels wide: one per [`BAR_SLOT`] pixels, but at least

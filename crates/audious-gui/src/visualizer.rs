@@ -768,9 +768,9 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Canyon: fly on by the time since the last frame, faster and with a taller line of
-	/// light the louder the newest audio is, shaping both the line and the new land from its
-	/// frequency bands (see [`CanyonScene::advance`]). Returns whether to keep animating.
+	/// For Canyon: fly on by the time since the last frame, faster the louder the newest audio is.
+	/// The line of light takes its shape from what is heard, and the land its shape from the line
+	/// (see [`CanyonScene::move_line`] and [`CanyonScene::advance`]). Returns whether to keep animating.
 	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
@@ -780,8 +780,9 @@ impl VisualizerPanel {
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		let bands = self.band_levels(heard, CANYON_BANDS, cx);
 		let (left, right) = self.stereo_band_levels(cx);
-		let flying = self.canyon.advance(elapsed, transport, music, &bands);
+		// The line first: the land it passes over takes its shape.
 		let line_moving = self.canyon.move_line(elapsed, transport, &left, &right);
+		let flying = self.canyon.advance(elapsed, transport, music, &bands);
 		let moving = flying || line_moving;
 		self.last_canyon = moving.then_some(now);
 		moving
