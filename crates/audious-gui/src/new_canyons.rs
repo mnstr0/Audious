@@ -7,15 +7,15 @@
 //!
 //! - *Color comes from the viewing angle.* There is no sun. Land facing the camera shows one color and
 //!   land seen from the side another, so every slope changes as the camera passes (see
-//!   [`Shot::color_facing`]).
+//!   [`crate::new_canyons_shots::Shot::color_facing`]).
 //! - *A band of light* moves ahead of the camera, wide and soft, and brightest on high ground. The land
 //!   carries on past it.
 //! - *The land moves.* It ripples around the band, heaves with the music inside it, and far ahead it
 //!   stands taller and settles as it comes nearer (see [`crate::new_canyons_land`]).
 //! - *The camera looks any way*: down, up, to the side or back, through narrow and very wide lenses
-//!   (see [`crate::new_canyons_shots`]).
-//! - *Film*: blurred edges away from the focus, a little grain, and in some shots ghosts of the whole
-//!   picture.
+//!   (see [`crate::new_canyons_shots`]). It keeps a steady height: where peaks are higher than the
+//!   camera, it flies along a valley.
+//! - *Film*: blurred edges away from the focus, and a little grain.
 //!
 //! **The music.** How the PS3 feeds music into its land can't be seen in its files, so this part is
 //! made up. The bass is on one side of the land and the treble on the other. New land is higher where
@@ -27,16 +27,16 @@
 //! [`crate::new_canyons_view`]).
 //!
 //! **Left out.** GPUI has no shaders of our own and can't read back the last frame, so a true focus blur
-//! and true feedback aren't possible. Here only the edges of the land are blurred, and the ghosts are
-//! the last few pictures painted again, more coarsely.
+//! and true feedback aren't possible. Here only the edges of the land are blurred. Painting the last few
+//! pictures again as ghosts, in place of feedback, was tried and looked bad.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::lines::{eased, followed, unit};
 use crate::new_canyons_land::{Land, Music};
-use crate::new_canyons_shots::{Rgb, Shot, TOUR_ROUND, shot_at};
-use crate::new_canyons_view::{Picture, Strip, View, trace};
+use crate::new_canyons_shots::{Rgb, TOUR_ROUND, shot_at};
+use crate::new_canyons_view::{Strip, View, trace};
 use crate::spectrum::Spectrum;
 use crate::state::Transport;
 
@@ -59,24 +59,11 @@ const SETTLED: f32 = 0.01;
 /// The longest step the flight takes at once (seconds), such as after the window was hidden.
 const LONGEST_STEP: f32 = 0.25;
 
-/// How many ghosts of the picture there are, and how long after each other they were left (seconds).
-const GHOSTS: usize = 3;
-const GHOST_TIME: f32 = 0.09;
-/// How much of a ghost is left with each one that is older.
-const GHOST_FADE: f32 = 0.62;
-
 /// The film grain: how wide its square picture is (pixels), how strong it is (0 to 255), and how often
 /// it changes in a second.
 const GRAIN_SIZE: u32 = 192;
 const GRAIN: f32 = 12.0;
 const GRAIN_RATE: f32 = 24.0;
-
-/// A picture of the land from a moment ago.
-struct Ghost {
-	strips: Vec<Strip>,
-	/// When it was painted (seconds of flight).
-	time: f32,
-}
 
 /// The flight, the land under it, and what it needs to paint them.
 pub struct NewCanyonsScene {
@@ -90,9 +77,6 @@ pub struct NewCanyonsScene {
 	/// The music's bands, bass first, moving like the Spectrum visualizer's bars.
 	spectrum: Spectrum,
 	land: Land,
-	/// The last pictures, newest first, and the band they were painted for.
-	ghosts: Vec<Ghost>,
-	ghosts_for: Bounds<Pixels>,
 	grain: Arc<RenderImage>,
 }
 
@@ -109,8 +93,6 @@ impl NewCanyonsScene {
 			loudness: 0.0,
 			spectrum,
 			land: Land::new(number),
-			ghosts: Vec::new(),
-			ghosts_for: Bounds::default(),
 			grain: Arc::new(grain()),
 		}
 	}
@@ -164,68 +146,19 @@ impl NewCanyonsScene {
 			levels: self.spectrum.levels(),
 			loudness: self.loudness,
 		};
-		let view = View::new(&shot, &self.land, self.distance, bounds);
+		let view = View::new(&shot, self.distance, bounds);
 		self.land.shape(&shot, &view, self.distance, &music);
-		let picture = trace(&view, &self.land, &shot, window.scale_factor());
-		if self.ghosts_for != bounds {
-			self.ghosts.clear();
-			self.ghosts_for = bounds;
-		}
+		let strips = trace(&view, &self.land, &shot, window.scale_factor());
 		window.with_content_mask(Some(ContentMask { bounds }), |window| {
 			// One layer keeps GPUI from sorting thousands of strips: they are painted in this order.
 			window.paint_layer(|window| {
 				window.paint_quad(fill(bounds, rgba(shot.fog, 1.0)));
-				for strip in &picture.strips {
+				for strip in &strips {
 					paint_strip(strip, window);
 				}
-				self.paint_ghosts(&shot, &view, window);
 			});
 			window.paint_layer(|window| self.paint_grain(bounds, window));
 		});
-		self.leave_ghost(picture);
-	}
-
-	/// Remember the picture just painted as a ghost, if it is time for the next one.
-	fn leave_ghost(&mut self, picture: Picture) {
-		let newest = self.ghosts.first().map(|ghost| ghost.time);
-		if newest.is_some_and(|time| self.time - time < GHOST_TIME) {
-			return;
-		}
-		if picture.ghost.is_empty() {
-			self.ghosts.clear();
-			return;
-		}
-		self.ghosts.truncate(GHOSTS - 1);
-		let ghost = Ghost {
-			strips: picture.ghost,
-			time: self.time,
-		};
-		self.ghosts.insert(0, ghost);
-	}
-
-	/// Paint the ghosts of the last pictures over the land, oldest first. Each has grown or shrunk a
-	/// little more than the one after it.
-	fn paint_ghosts(&self, shot: &Shot, view: &View, window: &mut Window) {
-		let (centre_x, centre_y) = view.centre();
-		for (i, ghost) in self.ghosts.iter().enumerate().rev() {
-			let visible = shot.ghosts * GHOST_FADE.powi(i as i32);
-			if visible < 0.01 {
-				continue;
-			}
-			let growth = shot.ghost_growth.powf(self.time - ghost.time);
-			let grown = |centre: f32, place: f32| centre + growth * (place - centre);
-			for strip in &ghost.strips {
-				let moved = Strip {
-					left: grown(centre_x, strip.left),
-					right: grown(centre_x, strip.right),
-					top: grown(centre_y, strip.top),
-					bottom: grown(centre_y, strip.bottom),
-					visible: (visible * strip.visible.0, visible * strip.visible.1),
-					..*strip
-				};
-				paint_strip(&moved, window);
-			}
-		}
 	}
 
 	/// Paint the film grain over `bounds`, as tiles of one small picture. The tiles jump to another

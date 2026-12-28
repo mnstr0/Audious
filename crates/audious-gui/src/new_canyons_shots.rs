@@ -70,10 +70,6 @@ pub struct Shot {
 	/// How far away the camera is focused, and how blurred edges get away from there (0 not at all).
 	pub focus: f32,
 	pub blur: f32,
-	/// How visible the ghosts of the last pictures are, and how many times larger they grow in a
-	/// second.
-	pub ghosts: f32,
-	pub ghost_growth: f32,
 }
 
 /// The shot the others are written as changes to.
@@ -104,8 +100,6 @@ const PLAIN: Shot = Shot {
 	fog_to: 150.0,
 	focus: 45.0,
 	blur: 0.4,
-	ghosts: 0.0,
-	ghost_growth: 1.0,
 };
 
 /// Every shot, in the order the flight goes through them: near neighbors differ a lot.
@@ -187,7 +181,7 @@ const SHOTS: [Shot; 14] = [
 		glow: 0.85,
 		..PLAIN
 	},
-	// Wake: looking back at where it came from, leaving ghosts.
+	// Wake: looking back at where it came from.
 	Shot {
 		x: 6.0,
 		up: 25.0,
@@ -204,8 +198,6 @@ const SHOTS: [Shot; 14] = [
 		fog: [0.02, 0.09, 0.08],
 		fog_from: 25.0,
 		fog_to: 66.0,
-		ghosts: 0.4,
-		ghost_growth: 0.72,
 		..PLAIN
 	},
 	// Rush: low, wide and very fast through the dark.
@@ -225,8 +217,6 @@ const SHOTS: [Shot; 14] = [
 		edge_power: [3.0, 5.0, 1.3],
 		light: [0.55, 0.95, 1.0],
 		fog: [0.02, 0.0, 0.08],
-		ghosts: 0.36,
-		ghost_growth: 1.7,
 		blur: 0.7,
 		..PLAIN
 	},
@@ -333,7 +323,7 @@ const SHOTS: [Shot; 14] = [
 		fog_to: 115.0,
 		..PLAIN
 	},
-	// Reactor: acid edges, short ripples and ghosts flying outwards.
+	// Reactor: acid edges and short ripples.
 	Shot {
 		x: 38.0,
 		up: 28.0,
@@ -350,8 +340,6 @@ const SHOTS: [Shot; 14] = [
 		edge_power: [2.4, 1.2, 6.0],
 		light: [1.0, 0.95, 0.25],
 		fog: [0.0, 0.06, 0.05],
-		ghosts: 0.42,
-		ghost_growth: 1.45,
 		..PLAIN
 	},
 	// Porcelain: blue shadows on white land, looking back over the shoulder.
@@ -431,8 +419,6 @@ impl Shot {
 			fog_to: mix(|shot| shot.fog_to),
 			focus: mix(|shot| shot.focus),
 			blur: mix(|shot| shot.blur),
-			ghosts: mix(|shot| shot.ghosts),
-			ghost_growth: mix(|shot| shot.ghost_growth),
 		}
 	}
 

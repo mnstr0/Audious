@@ -24,9 +24,11 @@ pub const AHEAD: i64 = 170;
 const ROWS: usize = (BEHIND + AHEAD + 1) as usize;
 /// How far from its far and near ends the sheet starts to dissolve into the fog (world units).
 const END_FADE: f32 = 35.0;
-/// How far around the camera the land pushes it up, and how far above that land it stays (world
-/// units).
-const KEEPS_OFF: i64 = 9;
+/// The valley the camera flies along where the land is higher than it: how far to either side of the
+/// camera its floor reaches and where its slopes end, and how far below the camera the highest land on
+/// its floor is (world units).
+const VALLEY_FLOOR: f32 = 4.0;
+const VALLEY_END: f32 = 18.0;
 const CLEARANCE: f32 = 2.5;
 
 /// The music now.
@@ -118,21 +120,31 @@ impl Land {
 	}
 
 	/// Work out where every point is, and its color, after flying `distance`: the ripples round the
-	/// band of light of `shot`, the heave of the `music` in it, and the color seen from `view`.
+	/// band of light of `shot`, the heave of the `music` in it, the valley the camera flies along, and
+	/// the color seen from `view`.
 	pub fn shape(&mut self, shot: &Shot, view: &View, distance: f32, music: &Music) {
 		let first = self.first_row();
 		let beat: Vec<f32> = (0..COLUMNS)
 			.map(|column| level_at(&music.levels, column as f32 / (COLUMNS - 1) as f32))
+			.collect();
+		// The camera keeps its height, so the land has to stay below it.
+		let floor = valley(shot, music.loudness);
+		let lowered: Vec<f32> = (0..COLUMNS)
+			.map(|column| {
+				let aside = (column as f32 - HALF_WIDTH - shot.x).abs();
+				lerp(floor, 1.0, smoothstep(VALLEY_FLOOR, VALLEY_END, aside))
+			})
 			.collect();
 		for i in 0..ROWS {
 			let row = first + i as i64;
 			let ahead = row as f32 - distance;
 			let wave = Wave::at(ahead, shot, music.loudness);
 			let seeds = &self.seeds[Self::slot(row)..][..COLUMNS];
-			for ((point, seed), beat) in self.points[i * COLUMNS..].iter_mut().zip(seeds).zip(&beat)
-			{
-				let heave = shot.heave * wave.near * beat;
-				point.height = shot.height * seed.height * wave.stretch + heave;
+			let points = &mut self.points[i * COLUMNS..][..COLUMNS];
+			for (column, point) in points.iter_mut().enumerate() {
+				let heave = shot.heave * wave.near * beat[column];
+				let height = shot.height * seeds[column].height * wave.stretch + heave;
+				point.height = lowered[column] * height;
 			}
 		}
 		let colors = shot.colors_by_angle();
@@ -199,26 +211,15 @@ impl Land {
 		let far = between(self.points[from], self.points[from + 1], across);
 		Some(between(near, far, on))
 	}
+}
 
-	/// How high the camera has to be at `x` and `distance` along the flight to stay clear of the land
-	/// of `shot`. It rises and sinks gently as peaks come and go.
-	pub fn clear_height(&self, x: f32, distance: f32, shot: &Shot) -> f32 {
-		let (middle_x, middle_z) = (x.round() as i64, distance.round() as i64);
-		let mut highest: f32 = 0.0;
-		for z in middle_z - KEEPS_OFF..=middle_z + KEEPS_OFF {
-			for x_near in middle_x - KEEPS_OFF..=middle_x + KEEPS_OFF {
-				let column = x_near + HALF_WIDTH as i64;
-				if !(0..COLUMNS as i64).contains(&column) {
-					continue;
-				}
-				let gone = (x_near as f32 - x).hypot(z as f32 - distance) / KEEPS_OFF as f32;
-				let push = 1.0 - smoothstep(0.35, 1.0, gone);
-				let height = self.seeds[Self::slot(z) + column as usize].height;
-				highest = highest.max(push * height * shot.height);
-			}
-		}
-		highest + CLEARANCE
-	}
+/// How many times its own height the land under the flight path of `shot` stands at, so its highest
+/// peaks stay below the camera: 1 where the camera is above them anyway. `loudness` is the music's (0
+/// to 1).
+fn valley(shot: &Shot, loudness: f32) -> f32 {
+	let here = Wave::at(0.0, shot, loudness);
+	let highest = shot.height * here.stretch + shot.heave * here.near;
+	((shot.up - CLEARANCE) / highest).clamp(0.0, 1.0)
 }
 
 /// How the land at one distance ahead of the camera is moving.

@@ -15,10 +15,6 @@ use gpui::{Bounds, Pixels};
 /// [`MOST_COLUMNS`].
 const COLUMN_PIXELS: f32 = 2.0;
 const MOST_COLUMNS: f32 = 740.0;
-/// A ghost of the picture only has every so many columns.
-const GHOST_COLUMNS: usize = 2;
-/// The edges of a ghost are blurred at least this far (pixels), so its wide columns don't show.
-const GHOST_BLUR: f32 = 7.0;
 /// Half the camera's view from side to side is at least and at most this wide (the tangent of the
 /// angle), so tall bands show enough land and flat strips aren't stretched.
 const ACROSS: (f32, f32) = (0.55, 1.9);
@@ -66,8 +62,8 @@ pub struct View {
 }
 
 impl View {
-	/// The camera of `shot` after flying `distance` over `land`, for a band with these `bounds`.
-	pub fn new(shot: &Shot, land: &Land, distance: f32, bounds: Bounds<Pixels>) -> Self {
+	/// The camera of `shot` after flying `distance`, for a band with these `bounds`.
+	pub fn new(shot: &Shot, distance: f32, bounds: Bounds<Pixels>) -> Self {
 		let (left, top) = (f32::from(bounds.left()), f32::from(bounds.top()));
 		let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
 		let zoom = (height / 2.0 / shot.lens)
@@ -76,7 +72,7 @@ impl View {
 		let (right, ahead) = shot.turn.to_radians().sin_cos();
 		View {
 			x: shot.x,
-			y: shot.up.max(land.clear_height(shot.x, distance, shot)),
+			y: shot.up,
 			z: distance,
 			right,
 			ahead,
@@ -88,11 +84,6 @@ impl View {
 			width,
 			height,
 		}
-	}
-
-	/// The middle of the band on screen (pixels).
-	pub fn centre(&self) -> (f32, f32) {
-		(self.middle, self.top + self.height / 2.0)
 	}
 
 	/// How squarely the land at `(x, height, ahead)` faces the camera (0 to 1), if it rises to the
@@ -126,13 +117,6 @@ pub struct Strip {
 	pub visible: (f32, f32),
 }
 
-/// What the camera sees, as strips in the order to paint them.
-pub struct Picture {
-	pub strips: Vec<Strip>,
-	/// The same more coarsely, for the ghost this picture leaves; empty in shots without ghosts.
-	pub ghost: Vec<Strip>,
-}
-
 /// One place seen in a column: how far down the screen, and its color.
 type Seen = (f32, Rgb);
 
@@ -152,18 +136,18 @@ impl Slope {
 	}
 }
 
-/// Everything `view` sees of `land`. `scale` is how many pixels of the screen a pixel is.
-pub fn trace(view: &View, land: &Land, shot: &Shot, scale: f32) -> Picture {
+/// Everything `view` sees of `land`, as strips in the order to paint them. `scale` is how many
+/// pixels of the screen a pixel is.
+pub fn trace(view: &View, land: &Land, shot: &Shot, scale: f32) -> Vec<Strip> {
 	let pixels = view.width * scale;
 	let wide = COLUMN_PIXELS.max((pixels / MOST_COLUMNS).ceil()) / scale;
 	let columns = (view.width / wide).ceil() as usize;
-	let (mut strips, mut ghost) = (Vec::new(), Vec::new());
+	let mut strips = Vec::new();
 	// The slopes of the column before, to tell how steeply this one's ridges climb.
 	let mut before: Vec<Slope> = Vec::new();
 	for column in 0..columns {
 		let left = view.left + column as f32 * wide;
 		let slopes = slopes(view, land, left + wide / 2.0);
-		let in_ghost = shot.ghosts > 0.0 && column.is_multiple_of(GHOST_COLUMNS);
 		// Far slopes first, so the soft edges of nearer ones are painted over them.
 		for slope in slopes.iter().rev() {
 			let strip = |upper: Seen, lower: Seen| Strip {
@@ -176,24 +160,16 @@ pub fn trace(view: &View, land: &Land, shot: &Shot, scale: f32) -> Picture {
 			};
 			let (_, ridge) = slope.ends();
 			let color = slope.seen.last().map_or(shot.fog, |&(_, color)| color);
-			let edge = |soft: f32| Strip {
+			let soft = edge_softness(slope, &before, shot);
+			strips.push(Strip {
 				visible: (0.0, 1.0),
 				..strip((ridge - soft, color), (ridge, color))
-			};
-			let soft = edge_softness(slope, &before, shot);
-			let solid = slope.seen.windows(2).map(|pair| strip(pair[1], pair[0]));
-			if in_ghost {
-				let blurred = edge(GHOST_COLUMNS as f32 * soft + GHOST_BLUR);
-				let right = left + wide * GHOST_COLUMNS as f32;
-				let parts = std::iter::once(blurred).chain(solid.clone());
-				ghost.extend(parts.map(|strip| Strip { right, ..strip }));
-			}
-			strips.push(edge(soft));
-			strips.extend(solid);
+			});
+			strips.extend(slope.seen.windows(2).map(|pair| strip(pair[1], pair[0])));
 		}
 		before = slopes;
 	}
-	Picture { strips, ghost }
+	strips
 }
 
 /// How far the edge of the ridge of `slope` fades out (pixels). At least as far as it climbs or falls
@@ -319,7 +295,7 @@ mod tests {
 	];
 
 	/// `check` what is seen in every band shape, in and between all shots.
-	fn in_every_view(check: impl Fn(&Picture, &View, &Shot)) {
+	fn in_every_view(check: impl Fn(&[Strip], &View)) {
 		for (width, height) in SHAPES {
 			let bounds = Bounds::new(point(px(20.0), px(10.0)), size(px(width), px(height)));
 			let mut land = Land::new(3);
@@ -331,32 +307,31 @@ mod tests {
 				let shot = shot_at(TOUR_ROUND * step as f32 / 28.0 + 11.0);
 				let distance = 37.3 * step as f32;
 				land.grow(distance, &music.levels);
-				let view = View::new(&shot, &land, distance, bounds);
+				let view = View::new(&shot, distance, bounds);
 				land.shape(&shot, &view, distance, &music);
-				check(&trace(&view, &land, &shot, 1.0), &view, &shot);
+				check(&trace(&view, &land, &shot, 1.0), &view);
 			}
 		}
 	}
 
 	#[test]
 	fn every_view_shows_land_without_too_many_strips() {
-		in_every_view(|picture, view, _| {
-			let covered: f32 = picture
-				.strips
+		in_every_view(|strips, view| {
+			let covered: f32 = strips
 				.iter()
 				.filter(|strip| strip.visible.0 == 1.0)
 				.map(|strip| (strip.right - strip.left) * (strip.bottom - strip.top))
 				.sum();
 			let share = covered / (view.width * view.height);
 			assert!(share > 0.15, "only {share} of the picture is land");
-			assert!(picture.strips.len() < 45_000, "{}", picture.strips.len());
+			assert!(strips.len() < 45_000, "{}", strips.len());
 		});
 	}
 
 	#[test]
 	fn strips_are_the_right_way_up_and_stand_on_each_other() {
-		in_every_view(|picture, _, _| {
-			for strip in &picture.strips {
+		in_every_view(|strips, _| {
+			for strip in strips {
 				assert!(strip.top <= strip.bottom && strip.left < strip.right);
 				assert!(strip.top.is_finite() && strip.bottom.is_finite());
 				let colors = strip.colors.0.iter().chain(&strip.colors.1);
@@ -366,10 +341,25 @@ mod tests {
 	}
 
 	#[test]
-	fn only_shots_with_ghosts_leave_them() {
-		in_every_view(|picture, _, shot| {
-			assert_eq!(picture.ghost.is_empty(), shot.ghosts == 0.0);
-		});
+	fn the_camera_keeps_its_height_and_stays_above_the_land() {
+		let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1600.0), px(900.0)));
+		let mut land = Land::new(3);
+		let music = Music {
+			levels: [1.0; BANDS],
+			loudness: 1.0,
+		};
+		let mut distance = 0.0;
+		for second in 0..TOUR_ROUND as usize {
+			let shot = shot_at(second as f32);
+			distance += shot.speed;
+			land.grow(distance, &music.levels);
+			let view = View::new(&shot, distance, bounds);
+			land.shape(&shot, &view, distance, &music);
+			assert_eq!(view.y, shot.up);
+			let ground = land.at(view.x, view.z).expect("land under the camera");
+			let gap = view.y - ground.height;
+			assert!(gap > 1.0, "{gap} above the land after {second} s");
+		}
 	}
 
 	#[test]
