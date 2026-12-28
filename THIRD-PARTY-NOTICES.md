@@ -294,6 +294,12 @@ written from scratch, so no licence terms apply. They are listed for credit:
   The look (a new waveform every 30 ms over a picture that is blurred and darkened each time,
   so old waveforms spread out like smoke) is recreated on the GPU from a model of what the
   plugin's blur does; none of its code is used.
+- Spectrogram, Theme Spectrogram and Dynamic Spectrogram visualizers (`spectrogram.rs`): the idea
+  of a scrolling picture of the sound, with a version in fiery colors, comes from the voiceprint
+  in the Winamp skins plugin in audacious-plugins (`src/skins-qt/vis.cc`, Copyright 2007-2011
+  Audacious development team; based on BMP, Copyright 2003-2004 the BMP development team, and on
+  XMMS, Copyright 1998-2003 the XMMS development team; GPL, version 3). None of its code or
+  colors are used.
 - Track notifications (`audious-gui/src/notifications.rs`): a low-urgency popup when
   a new track starts, with the title, artist and album, the cover, and Pause and Next buttons,
   after the Desktop Notifications plugin in audacious-plugins (`src/notify`, Copyright 2010

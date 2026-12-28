@@ -83,14 +83,15 @@ const PLAYLIST_PLUGINS_TEXT: &str = "Importing and exporting playlists follows A
 
 const EFFECT_PLUGINS_URL: &str =
 	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src";
-const EFFECT_PLUGINS_TITLE: &str = "Blur Scope, Silence Removal and Extra Stereo plugins from \
-	audacious-plugins by John Lindgren, Johan Levin and others";
-/// Blur Scope is under the GPL and Silence Removal under a BSD-style licence, but none of their
-/// code (or Extra Stereo's) is used, so they are credited here rather than in [`NOTICES`] (their
+const EFFECT_PLUGINS_TITLE: &str = "Blur Scope, Winamp skins, Silence Removal and Extra Stereo \
+	plugins from audacious-plugins by John Lindgren, Johan Levin and others";
+/// Blur Scope and the skins are under the GPL and Silence Removal under a BSD-style licence, but
+/// none of their code (or Extra Stereo's) is used, so they are credited here rather than in [`NOTICES`] (their
 /// authors are listed in THIRD-PARTY-NOTICES.md).
 const EFFECT_PLUGINS_TEXT: &str = "The Blur Scope visualizers (Blur Scope, Theme Blur Scope and \
 	Dynamic Blur Scope) recreate the look of Audacious's Blur Scope: a new waveform every 30 ms \
 	while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The \
+	Spectrogram visualizers grew from the scrolling voiceprint in its Winamp skins. The \
 	Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. \
 	Only the ideas are borrowed; no code was copied.";
 
@@ -930,6 +931,7 @@ mod tests {
 			"Blur Scope",
 			"Theme Blur Scope",
 			"Dynamic Blur Scope",
+			"Spectrogram",
 			"Silence Removal",
 			"Extra Stereo",
 		] {

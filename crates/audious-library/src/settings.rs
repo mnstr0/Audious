@@ -348,6 +348,14 @@ pub enum VisualizerPreset {
 	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
 	/// Spectrum colors.
 	DynamicSpectrum,
+	/// The music's recent past as a scrolling picture: each moment is a thin column, bass at the
+	/// bottom, that glows from violet to pale yellow where it was loud. On black.
+	Spectrogram,
+	/// Spectrogram in the theme's colors: its accent color on its band color.
+	ThemeSpectrogram,
+	/// Spectrogram colored from the playing track's album art, like Dynamic Spectrum. Tracks
+	/// without art use the Theme Spectrogram colors.
+	DynamicSpectrogram,
 	/// A broad silk of fine, glowing threads sweeping through 3D space, each part of it plucked by
 	/// its own part of the music, over a sky in its own colors, which change with the month and
 	/// the time of day. Inspired by the PS3's menu wave, drawn from scratch.
@@ -409,7 +417,7 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 24] = [
+	pub const ALL: [VisualizerPreset; 27] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -418,6 +426,9 @@ impl VisualizerPreset {
 		VisualizerPreset::Spectrum,
 		VisualizerPreset::ThemeSpectrum,
 		VisualizerPreset::DynamicSpectrum,
+		VisualizerPreset::Spectrogram,
+		VisualizerPreset::ThemeSpectrogram,
+		VisualizerPreset::DynamicSpectrogram,
 		VisualizerPreset::Lines,
 		VisualizerPreset::ThemeLines,
 		VisualizerPreset::DynamicLines,
@@ -443,6 +454,7 @@ impl VisualizerPreset {
 			VisualizerPreset::DynamicBlurScope
 				| VisualizerPreset::DynamicLavaLamp
 				| VisualizerPreset::DynamicSpectrum
+				| VisualizerPreset::DynamicSpectrogram
 				| VisualizerPreset::DynamicLines
 				| VisualizerPreset::DynamicRibbons
 				| VisualizerPreset::DynamicCanyon
@@ -461,6 +473,9 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Spectrum",
 			VisualizerPreset::ThemeSpectrum => "Theme Spectrum",
 			VisualizerPreset::DynamicSpectrum => "Dynamic Spectrum",
+			VisualizerPreset::Spectrogram => "Spectrogram",
+			VisualizerPreset::ThemeSpectrogram => "Theme Spectrogram",
+			VisualizerPreset::DynamicSpectrogram => "Dynamic Spectrogram",
 			VisualizerPreset::Lines => "Lines",
 			VisualizerPreset::ThemeLines => "Theme Lines",
 			VisualizerPreset::DynamicLines => "Dynamic Lines",
@@ -492,6 +507,9 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Classic green-to-red bars with falling caps.",
 			VisualizerPreset::ThemeSpectrum => "Spectrum in the theme's colors.",
 			VisualizerPreset::DynamicSpectrum => "Spectrum in colors from the release art.",
+			VisualizerPreset::Spectrogram => "The last few seconds of sound as a heat map.",
+			VisualizerPreset::ThemeSpectrogram => "Spectrogram in the theme's colors.",
+			VisualizerPreset::DynamicSpectrogram => "Spectrogram in colors from the release art.",
 			VisualizerPreset::Lines => "A silk of glowing threads, plucked by the music.",
 			VisualizerPreset::ThemeLines => "Lines in the theme's colors.",
 			VisualizerPreset::DynamicLines => "Lines in colors from the release art.",
@@ -1723,6 +1741,25 @@ mod tests {
 			(VisualizerPreset::ThemeEarth, r#""theme-earth""#),
 			(VisualizerPreset::DynamicEarth, r#""dynamic-earth""#),
 			(VisualizerPreset::NewEarth, r#""new-earth""#),
+		];
+		for (preset, name) in cases {
+			let saved = serde_json::to_string(&preset).unwrap();
+			assert_eq!(saved, name);
+			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+			assert_eq!(loaded, preset);
+			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
+	}
+
+	#[test]
+	fn spectrogram_presets_are_saved_under_their_names() {
+		let cases = [
+			(VisualizerPreset::Spectrogram, r#""spectrogram""#),
+			(VisualizerPreset::ThemeSpectrogram, r#""theme-spectrogram""#),
+			(
+				VisualizerPreset::DynamicSpectrogram,
+				r#""dynamic-spectrogram""#,
+			),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();

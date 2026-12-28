@@ -327,7 +327,7 @@ pub fn bar_count(width: f32) -> usize {
 /// Autosens: the new boost (in decibels), `elapsed` after `boost`, given the newest loudness of
 /// each band. Turned down quickly while the loudest band reaches the top of the picture, turned
 /// up slowly while there is music but nothing reaches the top, and left alone in silence.
-fn adjust_boost(boost: f32, band_db: &[f32], elapsed: Duration) -> f32 {
+pub fn adjust_boost(boost: f32, band_db: &[f32], elapsed: Duration) -> f32 {
 	let Some(loudest) = band_db.iter().copied().reduce(f32::max) else {
 		return boost; // stopped: nothing to go by
 	};
@@ -434,7 +434,7 @@ fn power_to_db(power: f32) -> f32 {
 }
 
 /// A band's loudness in decibels as a bar height from 0 to 1 (see [`FLOOR_DB`]).
-fn level_from_db(db: f32) -> f32 {
+pub fn level_from_db(db: f32) -> f32 {
 	((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
 

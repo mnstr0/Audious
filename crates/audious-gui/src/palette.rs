@@ -837,7 +837,7 @@ mod tests {
 		assert!(!offered.contains(&VisualizerPreset::DynamicLines));
 		assert!(offered.contains(&VisualizerPreset::Lines));
 		assert!(offered.contains(&VisualizerPreset::ThemeLines));
-		assert_eq!(offered.len(), VisualizerPreset::ALL.len() - 7);
+		assert_eq!(offered.len(), VisualizerPreset::ALL.len() - 8);
 	}
 
 	#[test]

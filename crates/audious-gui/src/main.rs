@@ -78,6 +78,7 @@ mod script_fonts;
 mod settings_dialog;
 mod silk;
 mod sound_server;
+mod spectrogram;
 mod spectrum;
 mod state;
 mod state_update;

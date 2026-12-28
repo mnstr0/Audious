@@ -29,6 +29,10 @@
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
 //!   the band, the wax color halfway up, and cool at the top. Tracks without a cover use the
 //!   Theme Spectrum colors.
+//! - **Spectrogram**: the last seconds of music as a scrolling picture, bass at the bottom and
+//!   treble at the top, glowing where it was loud (see [`crate::spectrogram`]). **Theme
+//!   Spectrogram** and **Dynamic Spectrogram** draw it in the colors of Theme and Dynamic
+//!   Spectrum.
 //! - **Lines**: a broad silk of fine, glowing threads sweeping through 3D space, plucked by
 //!   each part of the music, over a sky in the month's color that follows the time of day, seen through a perspective
 //!   camera (see [`crate::lines`]). The idea comes from the PS3's menu wave; the drawing is our
@@ -104,6 +108,7 @@ use crate::new_earth_weather::Weather;
 use crate::new_lines::{Sky, paint_new_lines};
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
+use crate::spectrogram::{self, Spectrogram, SpectrogramColors};
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport, seed};
 
@@ -200,6 +205,18 @@ fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	SpectrumColors::TwoColor {
 		bar: theme.bar,
 		background: theme.sidebar,
+	}
+}
+
+/// The Theme Spectrogram colors: the theme's accent, dimmed where the music is quiet, on its band
+/// color.
+fn theme_spectrogram_colors(cx: &App) -> SpectrogramColors {
+	let theme = cx.theme();
+	SpectrogramColors::HotZones {
+		cool: dimmed(theme.bar, theme.sidebar),
+		warm: theme.bar,
+		dark: theme.dark,
+		background: None,
 	}
 }
 
@@ -300,6 +317,10 @@ pub struct VisualizerPanel {
 	/// value, and `Cell` lets either change it without needing `&mut`; both are for use on one
 	/// thread, which is all the UI uses.
 	band_width: Rc<Cell<f32>>,
+	/// For Spectrogram: the picture so far, shared with its canvas like `canyon_ground` below, and
+	/// when it last moved on.
+	spectrogram: Rc<RefCell<Spectrogram>>,
+	last_spectrogram: Option<Instant>,
 	/// For Lines: where the ribbons are in their movement.
 	lines: LinesScene,
 	/// For Lines: when the scene was last moved on; `None` while paused or still, so it doesn't
@@ -381,6 +402,8 @@ impl VisualizerPanel {
 			spectrum: Spectrum::default(),
 			last_spectrum: None,
 			band_width: Rc::new(Cell::new(0.0)),
+			spectrogram: Rc::default(),
+			last_spectrogram: None,
 			lines: LinesScene::default(),
 			last_lines: None,
 			canyon: CanyonScene::on_tour(tour_number()),
@@ -535,6 +558,21 @@ impl VisualizerPanel {
 				background,
 			},
 			_ => theme_spectrum_colors(cx),
+		}
+	}
+
+	/// For Dynamic Spectrogram: the same cover colors as Dynamic Spectrum, or the Theme
+	/// Spectrogram colors.
+	fn dynamic_spectrogram_colors(&mut self, cx: &Context<Self>) -> SpectrogramColors {
+		let lamp = self.dynamic_lava_colors(cx);
+		match lamp.wax {
+			WaxColors::HotZones { cool, warm } => SpectrogramColors::HotZones {
+				cool,
+				warm,
+				dark: lamp.dark,
+				background: lamp.background,
+			},
+			WaxColors::Accent(_) => theme_spectrogram_colors(cx),
 		}
 	}
 
@@ -718,6 +756,52 @@ impl VisualizerPanel {
 			move |bounds, _, window, _| {
 				band_width.set(f32::from(bounds.size.width));
 				paint_spectrum(bounds, spectrum, colors, in_blocks, window)
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
+
+	/// For Spectrogram: add the music heard since the last frame to the picture (see
+	/// [`Spectrogram::advance`]). Returns whether to keep animating.
+	fn update_spectrogram(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_spectrogram
+			.map_or(Duration::ZERO, |last| now - last);
+		let state = self.state.read(cx);
+		let scope = state.scope();
+		let rate = playing_rate(state);
+		let listen = |lead: Duration| match &scope {
+			Some(scope) => {
+				let mut samples = vec![0.0; spectrogram::samples_per_column(rate)];
+				scope.snapshot_heard(&mut samples, lead);
+				measure(&samples, rate, spectrogram::ROWS)
+			}
+			None => Vec::new(),
+		};
+		let moving = self
+			.spectrogram
+			.borrow_mut()
+			.advance(elapsed, state.transport, listen);
+		self.last_spectrogram = moving.then_some(now);
+		moving
+	}
+
+	fn render_spectrogram(
+		&mut self,
+		colors: SpectrogramColors,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
+		if self.update_spectrogram(cx) {
+			self.request_next_frame(window, cx);
+		}
+		let picture = Rc::clone(&self.spectrogram);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, cx| {
+				picture.borrow_mut().paint(bounds, colors, window, cx);
 			},
 		)
 		.size_full()
@@ -1131,6 +1215,10 @@ impl Render for VisualizerPanel {
 		if preset == VisualizerPreset::NewEarth && self.last_preset != Some(preset) {
 			self.arrive_at_new_earth(cx);
 		}
+		if self.last_preset.is_some_and(is_spectrogram) && !is_spectrogram(preset) {
+			self.spectrogram.borrow_mut().clear(window, cx);
+			self.last_spectrogram = None;
+		}
 		self.last_preset = Some(preset);
 		let content = match preset {
 			VisualizerPreset::BlurScope => {
@@ -1168,6 +1256,19 @@ impl Render for VisualizerPanel {
 			VisualizerPreset::DynamicSpectrum => {
 				let colors = self.dynamic_spectrum_colors(cx);
 				self.render_spectrum(colors, window, cx)
+			}
+			VisualizerPreset::Spectrogram => {
+				self.shown = None;
+				self.render_spectrogram(SpectrogramColors::Heat, window, cx)
+			}
+			VisualizerPreset::ThemeSpectrogram => {
+				self.shown = None;
+				let colors = theme_spectrogram_colors(cx);
+				self.render_spectrogram(colors, window, cx)
+			}
+			VisualizerPreset::DynamicSpectrogram => {
+				let colors = self.dynamic_spectrogram_colors(cx);
+				self.render_spectrogram(colors, window, cx)
 			}
 			VisualizerPreset::Lines | VisualizerPreset::Ribbons => {
 				self.shown = None;
@@ -1240,6 +1341,8 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::DynamicLavaLamp
 			| VisualizerPreset::ThemeSpectrum
 			| VisualizerPreset::DynamicSpectrum
+			| VisualizerPreset::ThemeSpectrogram
+			| VisualizerPreset::DynamicSpectrogram
 			| VisualizerPreset::ThemeLines
 			| VisualizerPreset::DynamicLines
 			| VisualizerPreset::ThemeRibbons
@@ -1250,6 +1353,7 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::DynamicEarth => cx.theme().sidebar,
 			VisualizerPreset::BlurScope
 			| VisualizerPreset::Spectrum
+			| VisualizerPreset::Spectrogram
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
 			| VisualizerPreset::NewLines
@@ -1297,6 +1401,16 @@ fn is_earth(preset: VisualizerPreset) -> bool {
 	matches!(
 		preset,
 		VisualizerPreset::Earth | VisualizerPreset::ThemeEarth | VisualizerPreset::DynamicEarth
+	)
+}
+
+/// Whether `preset` is one of the Spectrograms, which share one picture.
+fn is_spectrogram(preset: VisualizerPreset) -> bool {
+	matches!(
+		preset,
+		VisualizerPreset::Spectrogram
+			| VisualizerPreset::ThemeSpectrogram
+			| VisualizerPreset::DynamicSpectrogram
 	)
 }
 
