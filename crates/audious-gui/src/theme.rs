@@ -477,6 +477,13 @@ pub fn follows_cover(cx: &App) -> bool {
 		.is_some_and(|state| state.showing.is_some())
 }
 
+/// True while one of the Dynamic themes (picked, or being previewed) colors the window. Unlike
+/// [`follows_cover`], this leaves out the retro interface's own colors.
+pub fn is_dynamic(cx: &App) -> bool {
+	cx.try_global::<DynamicState>()
+		.is_some_and(|state| matches!(state.showing, Some(CoverTheme::Dynamic(_))))
+}
+
 /// Apply a theme (and the desktop's fonts) to the app, in the style now in use. For the
 /// Dynamic themes, colors come from the playing track's cover (see [`set_cover_colors`]).
 pub fn apply(theme: &ColorTheme, cx: &mut App) {

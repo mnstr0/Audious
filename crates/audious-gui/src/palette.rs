@@ -360,8 +360,7 @@ impl Palette {
 			Mode::VisualizerPreset => {
 				let q = query.to_lowercase();
 				let current = self.state.read(cx).settings.visualizer_preset;
-				VisualizerPreset::ALL
-					.into_iter()
+				offered_presets(theme::is_dynamic(cx))
 					.filter_map(|preset| {
 						let label = preset.label();
 						let highlights = subsequence(&label.to_lowercase(), &q)?;
@@ -552,6 +551,14 @@ impl Palette {
 		theme::apply_chosen(&settings, &name, &self.themes, cx);
 		cx.refresh_windows();
 	}
+}
+
+/// The visualizers to list in the picker. With a Dynamic theme, the theme's colors already come
+/// from the cover, so the Dynamic visualizers are left out.
+fn offered_presets(dynamic_theme: bool) -> impl Iterator<Item = VisualizerPreset> {
+	VisualizerPreset::ALL
+		.into_iter()
+		.filter(move |preset| !(dynamic_theme && preset.is_dynamic()))
 }
 
 /// The grey text after a release in the finder: its year (if known) and track count, e.g.
@@ -820,6 +827,17 @@ mod tests {
 		);
 		let uid = "AppleUSBAudioEngine:Schiit Audio:Unison:1234:1";
 		assert_eq!(card_label_in(uid, name, "  ", true), "Schiit Unison USB");
+	}
+
+	#[test]
+	fn dynamic_visualizers_are_hidden_with_a_dynamic_theme() {
+		assert!(offered_presets(false).eq(VisualizerPreset::ALL));
+
+		let offered: Vec<_> = offered_presets(true).collect();
+		assert!(!offered.contains(&VisualizerPreset::DynamicLines));
+		assert!(offered.contains(&VisualizerPreset::Lines));
+		assert!(offered.contains(&VisualizerPreset::ThemeLines));
+		assert_eq!(offered.len(), VisualizerPreset::ALL.len() - 7);
 	}
 
 	#[test]

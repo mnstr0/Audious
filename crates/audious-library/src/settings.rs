@@ -436,6 +436,20 @@ impl VisualizerPreset {
 		VisualizerPreset::NewEarth,
 	];
 
+	/// True for the presets colored from the playing track's album art.
+	pub fn is_dynamic(self) -> bool {
+		matches!(
+			self,
+			VisualizerPreset::DynamicBlurScope
+				| VisualizerPreset::DynamicLavaLamp
+				| VisualizerPreset::DynamicSpectrum
+				| VisualizerPreset::DynamicLines
+				| VisualizerPreset::DynamicRibbons
+				| VisualizerPreset::DynamicCanyon
+				| VisualizerPreset::DynamicEarth
+		)
+	}
+
 	/// The name shown in the picker.
 	pub fn label(self) -> &'static str {
 		match self {
@@ -1282,6 +1296,14 @@ mod tests {
 			s.portrait_library_height, None,
 			"never resized: default height"
 		);
+	}
+
+	#[test]
+	fn the_dynamic_presets_are_the_ones_named_dynamic() {
+		for preset in VisualizerPreset::ALL {
+			let named_dynamic = preset.label().starts_with("Dynamic ");
+			assert_eq!(preset.is_dynamic(), named_dynamic, "{}", preset.label());
+		}
 	}
 
 	#[test]
