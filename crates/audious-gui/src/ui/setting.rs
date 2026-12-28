@@ -34,7 +34,7 @@ use super::overlay::{FocusNext, FocusPrevious};
 use super::rems_from_px;
 use super::reveal::reveal_when_focused;
 use super::switch::Switch;
-use super::{ActiveTheme, Icon, IconName, Scrollbar, Theme, h_flex, v_flex};
+use super::{ActiveTheme, Corners, Icon, IconName, Scrollbar, Theme, h_flex, v_flex};
 
 actions!(
 	audious_setting,
@@ -68,7 +68,7 @@ pub fn focus_frame(
 		.id(id)
 		.key_context(context)
 		.track_focus(handle)
-		.rounded_md()
+		.corners_md(cx.theme())
 		.when(handle.is_focused(window), |frame| {
 			frame.bg(cx.theme().list_hover)
 		})
@@ -607,7 +607,7 @@ impl RenderOnce for Settings {
 						// Pages inside a section are indented under its heading.
 						.when(nested, |tab| tab.pl_6())
 						.py_1()
-						.rounded_sm()
+						.corners_sm(&theme)
 						.text_sm()
 						.cursor_pointer()
 						.map(|tab| {
@@ -644,7 +644,7 @@ impl RenderOnce for Settings {
 						.gap_1()
 						.px_2()
 						.py_1()
-						.rounded_sm()
+						.corners_sm(&theme)
 						.text_sm()
 						.cursor_pointer()
 						.map(|heading| {
@@ -868,7 +868,7 @@ fn render_group(
 		})
 		.child(
 			v_flex()
-				.rounded_md()
+				.corners_md(theme)
 				.border_1()
 				.border_color(theme.border)
 				.children(rows),

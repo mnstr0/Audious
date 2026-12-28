@@ -14,8 +14,8 @@ use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
 	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
 	ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled, WeakEntity,
-	Window, WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px, relative,
-	rems,
+	Window, WindowId, actions, anchored, div, hsla, pattern_slash, point, prelude::FluentBuilder,
+	px, relative, rems,
 };
 
 use super::button::Button;
@@ -24,7 +24,7 @@ use super::keys::bind;
 use super::notification::{Notification, NotificationKind, NotificationQueue};
 use super::rems_from_px;
 use super::spotlight::{SPOTLIGHT_DURATION, SPOTLIGHT_PADDING, spotlight_opacity, target_bounds};
-use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
+use super::{ActiveTheme, Corners, IconName, Scrollbar, Theme, h_flex, mix, v_flex};
 
 /// Space between a dialog's edge and its contents, in pixels. The dialog's scrollbar sits in
 /// the right-hand strip of it.
@@ -184,7 +184,7 @@ impl Overlay {
 						.h(bounds.size.height + padding * 2.)
 						.border_2()
 						.border_color(color)
-						.rounded_md()
+						.corners_md(theme)
 						.shadow(vec![BoxShadow {
 							color: color.opacity(0.6),
 							offset: point(px(0.), px(0.)),
@@ -348,7 +348,7 @@ impl Overlay {
 					.bg(solid(theme.background))
 					.border_1()
 					.border_color(theme.border)
-					.rounded_lg()
+					.corners_lg(theme)
 					.shadow_xl()
 					.child(
 						h_flex()
@@ -378,6 +378,7 @@ impl Overlay {
 											.child(note)
 									})),
 							)
+							.when(theme.style.hatched_titles, |row| row.child(hatching(theme)))
 							.child(
 								Button::new("dialog-close")
 									.icon(IconName::Close)
@@ -447,7 +448,7 @@ impl Overlay {
 					.text_sm()
 					.border_1()
 					.border_color(theme.border)
-					.rounded_lg()
+					.corners_lg(theme)
 					.shadow_lg()
 					// A dot in the kind's color (blue info, green success, ...).
 					.child(
@@ -455,7 +456,7 @@ impl Overlay {
 							.mt(rems_from_px(6.))
 							.flex_shrink_0()
 							.size(rems_from_px(8.))
-							.rounded_full()
+							.corners_full(theme)
 							.bg(kind_color(note.kind, theme)),
 					)
 					.child(div().flex_1().min_w_0().child(note.message.clone()))
@@ -468,6 +469,16 @@ impl Overlay {
 					)
 			}))
 	}
+}
+
+/// The slanted lines between a dialog's title and its close button, in styles with hatched titles.
+fn hatching(theme: &Theme) -> impl IntoElement + use<> {
+	// Some themes' borders are nearly invisible, so the lines have a color of their own.
+	let line = mix(solid(theme.background), theme.foreground, 0.45);
+	div()
+		.flex_1()
+		.h(rems_from_px(8.))
+		.bg(pattern_slash(line, 1.5, 4.5))
 }
 
 /// The accent color for a kind of notification.

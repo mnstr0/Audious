@@ -7,7 +7,7 @@ use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics, ToggleMiniPlayer};
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::tooltip::Tooltip;
-use crate::ui::{ActiveTheme, h_flex, rems_from_px, v_flex};
+use crate::ui::{ActiveTheme, Corners, h_flex, rems_from_px, v_flex};
 use gpui::{
 	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat,
 	ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
@@ -300,12 +300,12 @@ impl NowPlayingPanel {
 	}
 
 	/// The grey eyedropper button in the cover's bottom-right corner, shown while the mouse is
-	/// over the cover and a Dynamic theme is on (only they take their colors from the cover).
+	/// over the cover and the theme follows the cover (the Dynamic themes and Retro).
 	/// It opens the eyedropper popup, or, once a color was picked for this cover, goes back to
 	/// the cover's own colors. `None` while it isn't shown.
 	fn eyedropper(&self, cx: &mut Context<Self>) -> Option<Div> {
 		let showing_lyrics = self.showing_lyrics && self.has_lyrics(cx);
-		if !self.cover_hovered || showing_lyrics || !theme::dynamic_showing(cx) {
+		if !self.cover_hovered || showing_lyrics || !theme::follows_cover(cx) {
 			return None;
 		}
 		let playing = self.playing_path(cx)?;
@@ -326,7 +326,7 @@ impl NowPlayingPanel {
 			.absolute()
 			.right_1p5()
 			.bottom_1p5()
-			.rounded_full()
+			.corners_full(cx.theme())
 			.bg(hsla(0., 0., 0., 0.55))
 			.child(
 				Button::new("cover-eyedropper")
@@ -648,7 +648,7 @@ impl Render for NowPlayingPanel {
 			.flex()
 			.items_center()
 			.justify_center()
-			.rounded_md()
+			.corners_md(&theme)
 			.overflow_hidden()
 			.bg(theme.muted)
 			.map(|d| match art {

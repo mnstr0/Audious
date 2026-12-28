@@ -9,7 +9,7 @@ use gpui::{
 	SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{ActiveTheme, Tooltip, h_flex};
+use super::{ActiveTheme, Corners, Tooltip, h_flex};
 
 /// Width and height of one square, in pixels.
 const SWATCH_SIZE: f32 = 18.0;
@@ -69,6 +69,8 @@ impl RenderOnce for Swatches {
 		let theme = cx.theme();
 		let (ring, edge) = (theme.foreground, theme.border);
 		h_flex()
+			// Onto a second line in a narrow window.
+			.flex_wrap()
 			.gap_1p5()
 			.items_center()
 			.children(
@@ -82,14 +84,14 @@ impl RenderOnce for Swatches {
 						// with a gap, so its own color still shows clearly.
 						let square = div()
 							.size(px(SWATCH_SIZE))
-							.rounded_sm()
+							.corners_sm(theme)
 							.bg(color)
 							.border_1()
 							.border_color(edge);
 						div()
 							.id(("swatch", index))
 							.p(px(2.0))
-							.rounded_md()
+							.corners_md(theme)
 							.border_2()
 							.border_color(if chosen {
 								ring

@@ -24,22 +24,23 @@ use std::time::{Duration, Instant};
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
+use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::window_frame::SHADOW;
 use crate::ui::{
-	ActiveTheme, BASE_REM_PX, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix,
+	ActiveTheme, BASE_REM_PX, Corners, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix,
 	rems_from_px, spotlight_anchor, v_flex,
 };
 use gpui::{
-	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
-	CursorStyle, Decorations, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths,
-	FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveElement,
-	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit,
-	ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString, Size,
-	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Task, Window,
-	WindowControlArea, black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px,
-	transparent_black,
+	Anchor, Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
+	CursorStyle, Decorations, DismissEvent, DispatchPhase, DragMoveEvent, EmptyView, Entity,
+	ExternalPaths, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource,
+	InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render,
+	ScrollEvent, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled,
+	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, anchored, black,
+	canvas, deferred, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -69,7 +70,7 @@ use crate::state::{
 use crate::visualizer::VisualizerPanel;
 use audious_library::export;
 use audious_library::import::{self, ImportedPlaylist};
-use audious_library::settings::{LeftPanel, Repeat};
+use audious_library::settings::{LeftPanel, Repeat, Settings};
 
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
@@ -335,7 +336,7 @@ fn with_active_dot(
 				.right_0()
 				.flex()
 				.justify_center()
-				.child(div().size(px(4.)).rounded_full().with_animation(
+				.child(div().size(px(4.)).corners_full(theme).with_animation(
 					(name, usize::from(playing)),
 					Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
 					move |dot, progress| dot.bg(mix(from, to, progress)),
@@ -777,6 +778,10 @@ pub struct Workspace {
 	wanted_size: Option<WantedSize>,
 	/// Counts down to checking the size after a resize; each resize replaces it.
 	settle_timer: Option<Task<()>>,
+	/// The status bar's open output device menu, and what listens for it closing.
+	output_menu: Option<(Entity<PopupMenu>, Subscription)>,
+	/// Lists the output devices for that menu; clicking the button again replaces it.
+	output_menu_loading: Option<Task<()>>,
 }
 
 impl Workspace {
@@ -985,6 +990,8 @@ impl Workspace {
 			mini_press: false,
 			wanted_size: None,
 			settle_timer: None,
+			output_menu: None,
+			output_menu_loading: None,
 		}
 	}
 
@@ -1297,7 +1304,7 @@ impl Workspace {
 		let s = self.state.read(cx);
 		let position = self.seek_preview.unwrap_or(s.position);
 		let duration = s.duration;
-		let enabled = s.now.is_some() && duration.is_some_and(|d| !d.is_zero());
+		let enabled = can_seek(s);
 		let playing = s.transport == Transport::Playing;
 		// The label right of the seek bar: the time left, or the track's length.
 		let remaining = if self.show_remaining && s.now.is_some() {
@@ -1368,6 +1375,7 @@ impl Workspace {
 
 	fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
+		let output_button = self.render_output_button(cx);
 		let s = self.state.read(cx);
 		let format_text = s
 			.now
@@ -1497,6 +1505,7 @@ impl Workspace {
 				)
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
+			.child(output_button)
 			.when(exclusive_output_supported(), |d| {
 				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
 				d.child(
@@ -1555,6 +1564,37 @@ impl Workspace {
 						this.toggle_now_playing(&ToggleNowPlaying, window, cx)
 					})),
 			)
+	}
+
+	/// The status bar's button for choosing the output device, with its menu above it while open.
+	fn render_output_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+		div()
+			.relative()
+			.child(
+				Button::new("choose-output-device")
+					.icon(IconName::Speaker)
+					.ghost()
+					.xsmall()
+					.selected(self.output_menu.is_some())
+					.tooltip("Choose output device")
+					// On press, not on click: pressing also counts as a click outside the open
+					// menu, which has closed it by the time the button is released. A click
+					// would then always find it closed and open it again.
+					.on_mouse_down(
+						MouseButton::Left,
+						cx.listener(|this, _, window, cx| this.toggle_output_menu(window, cx)),
+					),
+			)
+			.when_some(self.output_menu.as_ref(), |d, (menu, _)| {
+				d.child(
+					div().absolute().top_0().right_0().child(deferred(
+						anchored()
+							.anchor(Anchor::BottomRight)
+							.snap_to_window_with_margin(px(8.))
+							.child(div().occlude().mb_1().child(menu.clone())),
+					)),
+				)
+			})
 	}
 
 	/// The playlist, which also accepts files dragged in from Dolphin (or any file manager).
@@ -2649,21 +2689,135 @@ impl Workspace {
 		.detach();
 	}
 
-	/// Switch between shared and exclusive output. The first time, ask which card.
+	/// Switch between shared and exclusive output, staying on the device in use where the system
+	/// tells which one that is. If no card is known yet, ask which.
 	fn toggle_exclusive(
 		&mut self,
 		_: &ToggleExclusive,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		if self.state.read(cx).settings.exclusive_card.is_none() {
+		let settings = &self.state.read(cx).settings;
+		let card_in_use = if settings.exclusive {
+			None
+		} else {
+			audious_core::card_of_device(settings.output_device.as_deref())
+		};
+		let toggled = update_state(&self.state, cx, |s| {
+			s.settings.toggle_exclusive(card_in_use)
+		});
+		if toggled {
+			self.restart_engine(window, cx);
+		} else {
 			self.open_palette(Mode::ExclusiveCard, window, cx);
+		}
+	}
+
+	/// Close the status bar's output device menu if it is open; otherwise open it.
+	fn toggle_output_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.output_menu.take().is_some() {
+			cx.notify();
+		} else {
+			self.open_output_menu(window, cx);
+		}
+	}
+
+	/// Open the status bar's menu of output devices, or in exclusive mode, of sound cards. They
+	/// are listed anew each time, so a device that was just connected shows up, and on a
+	/// background thread, because asking the sound system can be slow.
+	fn open_output_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let exclusive = self.state.read(cx).settings.exclusive;
+		let list = cx.background_executor().spawn(async move {
+			if exclusive {
+				return Ok(exclusive_choices(crate::palette::sound_cards()));
+			}
+			audious_core::output::list_devices()
+				.map(|devices| shared_choices(devices.into_iter().map(|d| (d.id, d.name))))
+		});
+		self.output_menu_loading = Some(cx.spawn_in(window, async move |this, cx| {
+			let choices = list.await;
+			let _ = this.update_in(cx, |this, window, cx| match choices {
+				Ok(choices) => this.show_output_menu(choices, window, cx),
+				Err(e) => {
+					let message = format!("Couldn't list the output devices: {e}");
+					window.push_notification(Notification::error(message), cx);
+				}
+			});
+		}));
+	}
+
+	/// Show the output device menu with `choices`, the one in use ticked.
+	fn show_output_menu(
+		&mut self,
+		choices: Vec<OutputChoice>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		// A copy, because the menu is built while the state can't be borrowed.
+		let settings = self.state.read(cx).settings.clone();
+		let max_height = window.viewport_size().height * 0.6;
+		let workspace = cx.entity().downgrade();
+		let menu = open_menu(false, window, cx, move |menu, _, _| {
+			choices
+				.into_iter()
+				.fold(menu.max_height(max_height), |menu, choice| {
+					let workspace = workspace.clone();
+					let current = choice.output.is_chosen(&settings);
+					menu.item(
+						PopupMenuItem::new(choice.name.clone())
+							.checked(current)
+							.on_click(move |window, cx| {
+								let _ = workspace
+									.update(cx, |this, cx| this.choose_output(&choice, window, cx));
+							}),
+					)
+				})
+		});
+		let closed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+			this.output_menu = None;
+			cx.notify();
+		});
+		self.output_menu = Some((menu, closed));
+		cx.notify();
+	}
+
+	/// Play through the output picked in the menu, carrying on where playback was. Shared output
+	/// stays shared and exclusive stays exclusive.
+	fn choose_output(
+		&mut self,
+		choice: &OutputChoice,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let s = self.state.read(cx);
+		// Picking the device in use changes nothing, so don't interrupt the music. Two cases do
+		// start over: the engine couldn't start (this is how to retry), and the system's default,
+		// which may be another device by now.
+		let may_have_changed = choice.output == Output::Device(None);
+		if choice.output.is_chosen(&s.settings) && !may_have_changed && s.has_player() {
 			return;
 		}
-		update_state(&self.state, cx, |s| {
-			s.settings.exclusive = !s.settings.exclusive
-		});
-		self.restart_engine(window, cx);
+		match &choice.output {
+			Output::Device(id) => {
+				update_state(&self.state, cx, |s| {
+					s.settings.output_device = id.clone();
+					s.settings.exclusive = false;
+				});
+				self.replace_engine(cx);
+				// If it failed, the error notification explains why.
+				if self.state.read(cx).has_player() {
+					let note = format!("Output: {}", choice.name);
+					window.push_notification(Notification::info(note), cx);
+				}
+			}
+			Output::ExclusiveCard(card) => {
+				let shared = audious_core::shared_device_of_card(card);
+				update_state(&self.state, cx, |s| {
+					s.settings.choose_exclusive_card(card.clone(), shared)
+				});
+				self.restart_engine(window, cx);
+			}
+		}
 	}
 
 	/// Switch bit-perfect mode on or off (see [`AppState::toggle_bit_perfect`]) and say what
@@ -2684,7 +2838,7 @@ impl Workspace {
 	}
 
 	/// Replace the audio engine after an output setting changed, resuming where playback was.
-	pub(crate) fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+	fn replace_engine(&mut self, cx: &mut Context<Self>) {
 		let resume = self.state.read(cx).resume_target();
 		bridge::start_player(&self.state, cx);
 		if let Some((playlist, row, position, paused)) = resume {
@@ -2692,6 +2846,11 @@ impl Workspace {
 				s.resume_at(playlist, row, position, paused)
 			});
 		}
+	}
+
+	/// Replace the audio engine (see [`Self::replace_engine`]) and say which output it uses.
+	pub(crate) fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.replace_engine(cx);
 		let s = self.state.read(cx);
 		let note = match (&s.exclusive, s.settings.exclusive) {
 			(Some(x), _) => Some(Notification::success(format!(
@@ -2905,6 +3064,13 @@ impl Workspace {
 	fn toggle_now_playing(&mut self, _: &ToggleNowPlaying, _: &mut Window, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			s.settings.right_dock.visible = !s.settings.right_dock.visible
+		});
+	}
+
+	/// Show or hide the seek bar. Seeking with the keyboard or Alt + scroll works either way.
+	fn toggle_seek_bar(&mut self, _: &ToggleSeekBar, _: &mut Window, cx: &mut Context<Self>) {
+		update_state(&self.state, cx, |s| {
+			s.settings.show_seek_bar = !s.settings.show_seek_bar
 		});
 	}
 
@@ -3198,6 +3364,29 @@ impl Workspace {
 		}
 	}
 
+	/// An invisible layer that makes Alt + scroll anywhere in the window work like scrolling on
+	/// the seek bar. It listens in the capture phase, which runs before the lists and sliders
+	/// under the mouse see the scroll, and stops it there so they don't move as well.
+	fn render_alt_scroll_seek(&self) -> impl IntoElement {
+		let (state, seek) = (self.state.clone(), self.seek.clone());
+		canvas(
+			|_, _, _| {},
+			move |_, _, window, _| {
+				window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+					if phase == DispatchPhase::Capture
+						&& scroll_seeks(&event.modifiers)
+						&& can_seek(state.read(cx))
+					{
+						seek.update(cx, |slider, cx| slider.wheel(&event.delta, cx));
+						cx.stop_propagation();
+					}
+				});
+			},
+		)
+		.absolute()
+		.size_0()
+	}
+
 	fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			if s.now.is_none() {
@@ -3262,7 +3451,8 @@ impl Render for Workspace {
 				}
 				LayoutClass::Portrait => self.render_stacked(window, cx),
 			};
-			let at_top = self.state.read(cx).settings.seek_bar_at_top;
+			let settings = &self.state.read(cx).settings;
+			let (show_seek_bar, at_top) = (settings.show_seek_bar, settings.seek_bar_at_top);
 			let top_bars_height = self.top_bars_height.clone();
 			v_flex()
 				.size_full()
@@ -3272,7 +3462,9 @@ impl Render for Workspace {
 						.flex_shrink_0()
 						.child(self.render_menu_bar(cx))
 						// At the top, the seek bar sits between the menus and the toolbar.
-						.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
+						.when(show_seek_bar && at_top, |d| {
+							d.child(self.render_seek_bar(true, cx))
+						})
 						.child(self.render_toolbar(cx))
 						// Measures the bars above, so notifications start below the window
 						// buttons and the volume slider instead of covering them.
@@ -3287,7 +3479,9 @@ impl Render for Workspace {
 				)
 				.children(self.render_visualizer(window, cx))
 				.child(panels)
-				.when(!at_top, |d| d.child(self.render_seek_bar(false, cx)))
+				.when(show_seek_bar && !at_top, |d| {
+					d.child(self.render_seek_bar(false, cx))
+				})
 				.child(self.render_status_bar(cx))
 		});
 
@@ -3402,6 +3596,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::focus_playlist_tabs))
 			.on_action(cx.listener(Self::open_menu_bar))
 			.on_action(cx.listener(Self::toggle_now_playing))
+			.on_action(cx.listener(Self::toggle_seek_bar))
 			.on_action(cx.listener(Self::toggle_seek_bar_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(Self::toggle_visualizer_fps_limit))
@@ -3474,6 +3669,7 @@ impl Render for Workspace {
 			)
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
+			.child(self.render_alt_scroll_seek())
 			.children(contents)
 			.when(full_visualizer, |d| {
 				d.child(self.render_full_visualizer(window, cx))
@@ -3512,6 +3708,16 @@ impl Render for Workspace {
 	}
 }
 
+/// Whether the seek bar can be used: a track is loaded and its length is known.
+fn can_seek(s: &AppState) -> bool {
+	s.now.is_some() && s.duration.is_some_and(|d| !d.is_zero())
+}
+
+/// Whether scrolling with these keys held seeks, wherever the mouse is: Alt and nothing else.
+fn scroll_seeks(held: &Modifiers) -> bool {
+	*held == Modifiers::alt()
+}
+
 /// The note shown after Playlist ▸ Remove Duplicates took `removed` tracks out of `playlist`.
 fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 	match removed {
@@ -3521,9 +3727,108 @@ fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 	}
 }
 
+/// Where an entry of the status bar's output device menu plays.
+#[derive(Debug, PartialEq)]
+enum Output {
+	/// Shared, through the device with this id, or the system's default if `None`.
+	Device(Option<String>),
+	/// Exclusively, to the sound card with this id.
+	ExclusiveCard(String),
+}
+
+impl Output {
+	/// Whether this is the output chosen in `settings`, so it gets the tick.
+	fn is_chosen(&self, settings: &Settings) -> bool {
+		match self {
+			Output::Device(id) => !settings.exclusive && *id == settings.output_device,
+			Output::ExclusiveCard(id) => {
+				settings.exclusive && Some(id) == settings.exclusive_card.as_ref()
+			}
+		}
+	}
+}
+
+/// One entry of the status bar's output device menu.
+#[derive(Debug, PartialEq)]
+struct OutputChoice {
+	output: Output,
+	name: String,
+}
+
+/// The menu's entries for shared output: the system's default, then `devices` (`(id, name)`).
+fn shared_choices(devices: impl Iterator<Item = (String, String)>) -> Vec<OutputChoice> {
+	std::iter::once((None, "System default".to_string()))
+		.chain(devices.map(|(id, name)| (Some(id), name)))
+		.map(|(id, name)| OutputChoice {
+			output: Output::Device(id),
+			name,
+		})
+		.collect()
+}
+
+/// The menu's entries in exclusive mode: the sound `cards` (`(id, name)`).
+fn exclusive_choices(cards: Vec<(String, String)>) -> Vec<OutputChoice> {
+	cards
+		.into_iter()
+		.map(|(id, name)| OutputChoice {
+			name: crate::palette::card_label(&id, &name, " "),
+			output: Output::ExclusiveCard(id),
+		})
+		.collect()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The ids of the ticked entries in the output menu for `settings`, listing two devices.
+	fn ticked(settings: &Settings) -> Vec<Output> {
+		let devices = vec![
+			("mac".to_string(), "MacBook Speakers".to_string()),
+			("jbl".to_string(), "JBL".to_string()),
+		];
+		let choices = if settings.exclusive {
+			exclusive_choices(devices)
+		} else {
+			shared_choices(devices.into_iter())
+		};
+		let outputs = choices.into_iter().map(|choice| choice.output);
+		outputs
+			.filter(|output| output.is_chosen(settings))
+			.collect()
+	}
+
+	#[test]
+	fn output_menu_ticks_the_device_in_use() {
+		let mut settings = Settings::default();
+		assert_eq!(ticked(&settings), [Output::Device(None)]);
+		settings.output_device = Some("jbl".into());
+		assert_eq!(ticked(&settings), [Output::Device(Some("jbl".into()))]);
+		settings.output_device = Some("unplugged".into());
+		assert_eq!(ticked(&settings), []);
+	}
+
+	#[test]
+	fn output_menu_offers_and_ticks_cards_in_exclusive_mode() {
+		let settings = Settings {
+			output_device: Some("jbl".into()),
+			exclusive_card: Some("mac".into()),
+			exclusive: true,
+			..Default::default()
+		};
+		assert_eq!(ticked(&settings), [Output::ExclusiveCard("mac".into())]);
+	}
+
+	#[test]
+	fn only_alt_on_its_own_makes_scrolling_seek() {
+		assert!(scroll_seeks(&Modifiers::alt()));
+		assert!(!scroll_seeks(&Modifiers::default()));
+		assert!(!scroll_seeks(&Modifiers::shift()));
+		assert!(!scroll_seeks(&Modifiers {
+			shift: true,
+			..Modifiers::alt()
+		}));
+	}
 
 	#[test]
 	fn dim_layer_darkens_by_a_fifth_when_not_playing() {

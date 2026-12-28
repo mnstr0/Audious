@@ -14,7 +14,9 @@ use gpui::{
 
 use crate::cover;
 use crate::ui::overlay::CloseDialog;
-use crate::ui::{ActiveTheme, BASE_REM_PX, WindowExt, h_flex, rems_from_px, scaled_px, v_flex};
+use crate::ui::{
+	ActiveTheme, BASE_REM_PX, Corners, WindowExt, h_flex, rems_from_px, scaled_px, v_flex,
+};
 
 /// How many of the cover's pixels the magnifier shows across (odd, so one sits in the middle).
 const LOUPE_PIXELS: u32 = 15;
@@ -231,7 +233,7 @@ impl Render for CoverPicker {
 				.child(
 					div()
 						.size(rems_from_px(16.))
-						.rounded_sm()
+						.corners_sm(theme)
 						.border_1()
 						.border_color(theme.border)
 						.bg(gpui::rgb(rgb)),

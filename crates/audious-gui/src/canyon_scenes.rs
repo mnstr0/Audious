@@ -63,6 +63,10 @@ impl Palette {
 	}
 }
 
+/// How high the camera flies over a deep canyon, compared with [`Land::walls`]. Most of the rim is
+/// a little lower than that, so this looks just over it.
+const OVER_WALLS: f32 = 1.19;
+
 /// The shape of one scene's land, and how the camera sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Land {
@@ -75,7 +79,8 @@ pub struct Land {
 	/// How high the hills reach above and below their middle (world units, before the music's
 	/// swell).
 	pub hills: f32,
-	/// The camera's height above the valley floor (world units).
+	/// The camera's height above the valley floor (world units), unless the walls are so high that
+	/// it flies higher (see [`Land::camera_height`]).
 	pub camera: f32,
 	/// How far down the band the horizon is (a share of its height): the higher the horizon, the
 	/// further down the camera seems to look.
@@ -96,6 +101,12 @@ impl Land {
 			horizon: lerp(self.horizon, other.horizon, share),
 			side: lerp(self.side, other.side, share),
 		}
+	}
+
+	/// How high the camera flies above the valley floor (world units): in a deep canyon, just above
+	/// the rim of its walls (see [`OVER_WALLS`]).
+	pub fn camera_height(self) -> f32 {
+		self.camera.max(OVER_WALLS * self.walls)
 	}
 
 	/// The height of the highest walls with quiet hills on top (world units), where the ground

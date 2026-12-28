@@ -52,13 +52,14 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
 | `Ctrl + Shift + F` | Find and play a release (`Enter` plays it, or `↓` then `F` / `Space`) |
 
-## Dragging tracks
+## Mouse
 
 | Mouse | Action |
 |---|---|
 | Drag within a playlist | Move the tracks to where they're dropped |
 | Drag to another playlist (onto its tab, or into it once hovering the tab has opened it) | Copy the tracks there; the first playlist keeps them |
 | `Shift` + drag to another playlist (hold `Shift` as you let go) | Move the tracks there instead |
+| `Alt` + scroll, anywhere in the window (`⌥ Option` + scroll on macOS) | Seek 5 s per wheel notch, like scrolling on the seek bar. Works over popups and in the miniplayer and full-screen visualizer too |
 
 ## Library
 
@@ -106,6 +107,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Ctrl + B` | Show / hide the library (in place of the playlists panel) |
 | `Ctrl + P` | Show / hide the playlists panel (in place of the library) |
 | `Ctrl + Shift + B` | Show / hide the now-playing panel |
+| `Ctrl + Shift + A` | Show / hide the seek bar (seeking with `A` / `D` or `Alt` + scroll still works while it's hidden) |
 | `Ctrl + Shift + V` | Show / hide the visualizer |
 | `Shift + V` | Change the visualizer (opens the list, scrolled to the one in use; needs the visualizer shown) |
 | `Shift + T` | Change the theme (opens the list, scrolled to the one in use; ↑/↓ preview, Esc puts the old one back) |

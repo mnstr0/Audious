@@ -21,6 +21,17 @@ pub struct Settings {
 	/// Name of the color theme. `None` uses the default, Dynamic Dark (which looks like One
 	/// Dark while the playing track has no cover).
 	pub theme: Option<String>,
+	/// How the interface is drawn, apart from its colors. Any style goes with any theme.
+	pub style: InterfaceStyle,
+	/// The one color the retro style is drawn in, on black. `None` uses the theme's colors.
+	/// Kept while another style is used, until a theme is chosen
+	/// (see [`Self::choose_theme`]).
+	pub retro_ink: Option<RetroInk>,
+	/// Whether the playing track's cover tints the black behind [`Self::retro_ink`].
+	pub retro_cover_tint: bool,
+	/// Whether the retro style draws the small covers in track popups in the interface's colors
+	/// rather than their own.
+	pub retro_popup_tint: bool,
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.
 	pub output_device: Option<String>,
@@ -136,6 +147,8 @@ pub struct Settings {
 	/// Portrait windows only: library strip height in pixels, once the user has dragged it.
 	/// `None` uses a share of the window height.
 	pub portrait_library_height: Option<f32>,
+	/// Show the seek bar in the normal window (the miniplayer always has its own). On by default.
+	pub show_seek_bar: bool,
 	/// Show the seek bar right under the toolbar instead of at the bottom of the window.
 	pub seek_bar_at_top: bool,
 	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
@@ -480,6 +493,30 @@ pub fn clamp_dim_strength(value: f32) -> f32 {
 }
 
 impl Settings {
+	/// Turn exclusive mode on or off. Turning it on takes over `card_in_use`, the sound card
+	/// shared output plays on, or the card used last time if that isn't known. Returns false,
+	/// changing nothing, if there is no card to use.
+	pub fn toggle_exclusive(&mut self, card_in_use: Option<String>) -> bool {
+		if !self.exclusive {
+			let Some(card) = card_in_use.or_else(|| self.exclusive_card.take()) else {
+				return false;
+			};
+			self.exclusive_card = Some(card);
+		}
+		self.exclusive = !self.exclusive;
+		true
+	}
+
+	/// Play to `card` in exclusive mode. `shared_device` is the same card as an output device, if
+	/// it has one; shared output then uses it too, so leaving exclusive mode stays on this card.
+	pub fn choose_exclusive_card(&mut self, card: String, shared_device: Option<String>) {
+		self.exclusive_card = Some(card);
+		self.exclusive = true;
+		if shared_device.is_some() {
+			self.output_device = shared_device;
+		}
+	}
+
 	/// The dimming strength to use: `dim_intensity` kept within its range.
 	pub fn dim_strength(&self) -> f32 {
 		clamp_dim_strength(self.dim_intensity)
@@ -502,6 +539,73 @@ impl Default for LinesOptions {
 			glitter: true,
 			music_pulse: true,
 		}
+	}
+}
+
+/// The styles the interface can be drawn in, saved as e.g. `"retro"`. The GUI decides what each
+/// one looks like (see its `ui/style.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InterfaceStyle {
+	#[default]
+	Standard,
+	/// Like an old screen: square corners, pixel icons, monospaced text.
+	Retro,
+}
+
+/// The colors the retro style can be drawn in, saved as e.g. `"amber"`. The GUI decides the
+/// exact shades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RetroInk {
+	#[default]
+	Amber,
+	Green,
+	Cyan,
+	Blue,
+	Indigo,
+	Violet,
+	Pink,
+	Red,
+	White,
+}
+
+impl RetroInk {
+	/// Every color, in the order its swatches are shown.
+	pub const ALL: [RetroInk; 9] = [
+		RetroInk::Amber,
+		RetroInk::Green,
+		RetroInk::Cyan,
+		RetroInk::Blue,
+		RetroInk::Indigo,
+		RetroInk::Violet,
+		RetroInk::Pink,
+		RetroInk::Red,
+		RetroInk::White,
+	];
+
+	/// The name shown in the swatch's tooltip.
+	pub fn label(self) -> &'static str {
+		match self {
+			RetroInk::Amber => "Amber",
+			RetroInk::Green => "Green",
+			RetroInk::Cyan => "Cyan",
+			RetroInk::Blue => "Blue",
+			RetroInk::Indigo => "Indigo",
+			RetroInk::Violet => "Violet",
+			RetroInk::Pink => "Pink",
+			RetroInk::Red => "Red",
+			RetroInk::White => "White",
+		}
+	}
+
+	/// The color after this one (`forward`) or before it, wrapping around at the ends. Used by
+	/// the Left and Right keys on the swatch row.
+	pub fn next(self, forward: bool) -> Self {
+		let count = Self::ALL.len();
+		let index = Self::ALL.iter().position(|&ink| ink == self).unwrap_or(0);
+		let step = if forward { 1 } else { count - 1 };
+		Self::ALL[(index + step) % count]
 	}
 }
 
@@ -592,6 +696,10 @@ impl Default for Settings {
 				.into_iter()
 				.collect(),
 			theme: None,
+			style: InterfaceStyle::default(),
+			retro_ink: None,
+			retro_cover_tint: true,
+			retro_popup_tint: true,
 			volume: 1.0,
 			output_device: None,
 			exclusive_card: None,
@@ -642,6 +750,7 @@ impl Default for Settings {
 			full_screen_info_corner: ScreenCorner::default(),
 			now_playing_strip_height: None,
 			portrait_library_height: None,
+			show_seek_bar: true,
 			seek_bar_at_top: false,
 			show_position_column: true,
 			show_playlist_tabs: true,
@@ -666,6 +775,21 @@ fn cover_key(cover: u64) -> String {
 pub const UI_SCALES: [f32; 7] = [1.0, 1.125, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 impl Settings {
+	/// Use the theme called `name`. It takes over from a retro color: the last one picked wins.
+	pub fn choose_theme(&mut self, name: &str) {
+		self.theme = Some(name.to_string());
+		self.retro_ink = None;
+	}
+
+	/// The retro color on screen, or `None` while the theme's colors are.
+	pub fn retro_ink_shown(&self) -> Option<RetroInk> {
+		if self.style == InterfaceStyle::Retro {
+			self.retro_ink
+		} else {
+			None
+		}
+	}
+
 	/// The interface magnification to use: [`Self::ui_scale`] if it is one of [`UI_SCALES`],
 	/// otherwise normal size (1.0), so a mistyped settings file can't make the UI unusable.
 	pub fn ui_scale(&self) -> f32 {
@@ -885,6 +1009,47 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn exclusive_mode_takes_over_the_card_in_use() {
+		let mut s = Settings {
+			output_device: Some("coreaudio:EarPods".into()),
+			exclusive_card: Some("Speakers".into()),
+			..Default::default()
+		};
+		assert!(s.toggle_exclusive(Some("EarPods".into())));
+		assert!(s.exclusive);
+		assert_eq!(s.exclusive_card.as_deref(), Some("EarPods"));
+		// Turning it off keeps both choices.
+		assert!(s.toggle_exclusive(None));
+		assert!(!s.exclusive);
+		assert_eq!(s.exclusive_card.as_deref(), Some("EarPods"));
+		assert_eq!(s.output_device.as_deref(), Some("coreaudio:EarPods"));
+	}
+
+	#[test]
+	fn exclusive_mode_uses_the_last_card_when_the_one_in_use_is_unknown() {
+		let mut s = Settings::default();
+		assert!(!s.toggle_exclusive(None), "no card yet: ask");
+		assert!(!s.exclusive);
+		s.exclusive_card = Some("USB".into());
+		assert!(s.toggle_exclusive(None));
+		assert!(s.exclusive);
+		assert_eq!(s.exclusive_card.as_deref(), Some("USB"));
+	}
+
+	#[test]
+	fn choosing_an_exclusive_card_moves_shared_output_only_where_it_can() {
+		let mut s = Settings::default();
+		s.choose_exclusive_card("EarPods".into(), Some("coreaudio:EarPods".into()));
+		assert!(s.exclusive);
+		assert_eq!(s.output_device.as_deref(), Some("coreaudio:EarPods"));
+		// Linux: shared output stays with the sound server.
+		let mut s = Settings::default();
+		s.choose_exclusive_card("USB".into(), None);
+		assert_eq!(s.exclusive_card.as_deref(), Some("USB"));
+		assert_eq!(s.output_device, None);
+	}
+
+	#[test]
 	fn lines_options_are_on_by_default_and_in_older_files() {
 		let on = LinesOptions {
 			glitter: true,
@@ -1052,6 +1217,7 @@ mod tests {
 			VisualizerPreset::ThemeBlurScope,
 			"theme blur scope unless another preset was chosen"
 		);
+		assert!(s.show_seek_bar, "the seek bar shows unless hidden");
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
 		assert_eq!(s.ui_scale(), 1.0, "the interface starts at normal size");
@@ -1139,6 +1305,81 @@ mod tests {
 			assert!(saved.contains(r#""purple""#), "saved as {saved}");
 			assert_eq!(Settings::load(&path), s);
 		}
+	}
+
+	#[test]
+	fn the_retro_interface_is_off_and_in_the_themes_colors_by_default_and_in_older_files() {
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		for settings in [Settings::default(), older] {
+			assert_eq!(settings.style, InterfaceStyle::Standard);
+			assert_eq!(settings.retro_ink, None);
+		}
+	}
+
+	#[test]
+	fn the_retro_color_is_remembered_while_retro_is_off() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		let s = Settings {
+			style: InterfaceStyle::Standard,
+			retro_ink: Some(RetroInk::Pink),
+			..Default::default()
+		};
+		s.save(&path).unwrap();
+		let saved = std::fs::read_to_string(&path).unwrap();
+		assert!(saved.contains(r#""pink""#), "saved as {saved}");
+		assert_eq!(Settings::load(&path), s);
+		assert_eq!(s.retro_ink_shown(), None);
+	}
+
+	#[test]
+	fn the_retro_tints_are_on_by_default_and_in_older_files() {
+		let older: Settings = serde_json::from_str(r#"{"retro_ink": "amber"}"#).unwrap();
+		for settings in [Settings::default(), older] {
+			assert!(settings.retro_cover_tint);
+			assert!(settings.retro_popup_tint);
+		}
+		let off: Settings = serde_json::from_str(r#"{"retro_cover_tint": false}"#).unwrap();
+		assert!(!off.retro_cover_tint);
+		assert!(off.retro_popup_tint, "the two are separate");
+	}
+
+	#[test]
+	fn the_style_is_saved_by_name() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		let s = Settings {
+			style: InterfaceStyle::Retro,
+			..Default::default()
+		};
+		s.save(&path).unwrap();
+		let saved = std::fs::read_to_string(&path).unwrap();
+		assert!(saved.contains(r#""style": "retro""#), "saved as {saved}");
+		assert_eq!(Settings::load(&path), s);
+	}
+
+	#[test]
+	fn the_last_color_picked_wins_whether_theme_or_retro_color() {
+		let mut s = Settings {
+			style: InterfaceStyle::Retro,
+			retro_ink: Some(RetroInk::Green),
+			..Default::default()
+		};
+		assert_eq!(s.retro_ink_shown(), Some(RetroInk::Green));
+		s.choose_theme("Carbonfox");
+		assert_eq!(s.theme.as_deref(), Some("Carbonfox"));
+		assert_eq!(s.retro_ink_shown(), None);
+		assert!(
+			s.style == InterfaceStyle::Retro,
+			"a theme changes the colors, not the style"
+		);
+	}
+
+	#[test]
+	fn stepping_through_the_retro_colors_wraps_around() {
+		assert_eq!(RetroInk::Amber.next(true), RetroInk::Green);
+		assert_eq!(RetroInk::Amber.next(false), RetroInk::White);
+		assert_eq!(RetroInk::White.next(true), RetroInk::Amber);
 	}
 
 	#[test]

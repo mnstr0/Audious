@@ -58,6 +58,7 @@ actions!(
 		ShowFocus,
 		ToggleNowPlaying,
 		/// Move the seek bar between the bottom of the window and just under the toolbar.
+		ToggleSeekBar,
 		ToggleSeekBarPosition,
 		/// Show or hide the visualizer band under the toolbar.
 		ToggleVisualizer,
@@ -329,6 +330,7 @@ fn app_bindings() -> Vec<KeyBinding> {
 		bind("secondary-b", ToggleLibrary, Some(CONTEXT)),
 		bind("secondary-p", TogglePlaylists, Some(CONTEXT)),
 		bind("secondary-shift-b", ToggleNowPlaying, Some(CONTEXT)),
+		bind("secondary-shift-a", ToggleSeekBar, Some(CONTEXT)),
 		bind("secondary-shift-v", ToggleVisualizer, Some(CONTEXT)),
 		bind("shift-v", ChangeVisualizer, Some(NOT_TYPING_OR_LIBRARY)),
 		bind("shift-t", SelectTheme, Some(NOT_TYPING_OR_LIBRARY)),
@@ -427,6 +429,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		),
 		("Focus Playlist Tabs", Box::new(FocusPlaylistTabs)),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
+		("Toggle Seek Bar", Box::new(ToggleSeekBar)),
 		(
 			"Move Seek Bar Top / Bottom",
 			Box::new(ToggleSeekBarPosition),

@@ -7,14 +7,14 @@
 
 use gpui::{AbsoluteLength, App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Window, svg};
 
-use super::rems_from_px;
+use super::{ActiveTheme, rems_from_px};
 
 /// Writes [`IconName`] and its methods from one list of `Name => "file.svg"` pairs, so adding
 /// an icon is one line. (`macro_rules!` defines a macro: code that writes code while compiling.)
 macro_rules! icons {
 	($($(#[$doc:meta])* $name:ident => $file:literal,)*) => {
 		/// Every icon the app uses. To add one, put its SVG in
-		/// `crates/audious-gui/assets/icons/` and add a line to the list below this macro.
+		/// `crates/audious-gui/assets/icons/`, its pixel version in `pixel/` there, and add a line to the list below this macro.
 		#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoElement)]
 		pub enum IconName {
 			$($(#[$doc])* $name,)*
@@ -36,6 +36,20 @@ macro_rules! icons {
 			pub fn path(self) -> SharedString {
 				match self {
 					$(IconName::$name => SharedString::new_static(concat!("icons/", $file)),)*
+				}
+			}
+
+			/// The path of the icon's pixel version, for styles with pixel icons.
+			pub fn pixel_path(self) -> SharedString {
+				match self {
+					$(IconName::$name => SharedString::new_static(concat!("icons/pixel/", $file)),)*
+				}
+			}
+
+			/// The contents of the pixel version's SVG file.
+			pub fn pixel_svg(self) -> &'static [u8] {
+				match self {
+					$(IconName::$name => include_bytes!(concat!("../../assets/icons/pixel/", $file)),)*
 				}
 			}
 
@@ -83,6 +97,8 @@ icons! {
 	SkipForward => "skip-forward.svg",
 	SortAscending => "sort-ascending.svg",
 	SortDescending => "sort-descending.svg",
+	/// A loudspeaker box: choose where the music plays.
+	Speaker => "speaker.svg",
 	Square => "square.svg",
 	Volume1 => "volume-1.svg",
 	Volume2 => "volume-2.svg",
@@ -142,14 +158,19 @@ impl Icon {
 }
 
 impl RenderOnce for Icon {
-	fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+		let path = if cx.theme().style.pixel_icons {
+			self.name.pixel_path()
+		} else {
+			self.name.path()
+		};
 		let text = window.text_style();
 		let size = self
 			.size
 			.unwrap_or(text.font_size)
 			.to_pixels(window.rem_size());
 		svg()
-			.path(self.name.path())
+			.path(path)
 			.flex_shrink_0()
 			.size(size)
 			.text_color(self.color.unwrap_or(text.color))

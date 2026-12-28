@@ -17,7 +17,7 @@ use crate::theme::BUILT_IN_THEMES;
 use crate::ui::button::{keyed_focus, pressable};
 use crate::ui::overlay::{FocusNext, FocusPrevious};
 use crate::ui::reveal::reveal_when_focused;
-use crate::ui::{ActiveTheme, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
+use crate::ui::{ActiveTheme, Corners, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
 use gpui::{
 	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
 	ScrollHandle, Stateful, Styled, Window, div, point, px,
@@ -752,7 +752,7 @@ fn vibecoded_banner(cx: &App) -> impl IntoElement + use<> {
 	v_flex()
 		.gap_1()
 		.p_4()
-		.rounded_md()
+		.corners_md(theme)
 		.border_1()
 		.border_color(theme.warning)
 		.bg(theme.warning.opacity(0.15))

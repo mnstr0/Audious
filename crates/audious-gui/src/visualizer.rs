@@ -40,7 +40,8 @@
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
 //! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
-//!   follows it (bass in the middle, treble to the sides) and sends a pulse of light down the
+//!   shows its spectrum (the left channel on the left, the right one on the right, treble in the
+//!   middle) and sends a pulse of light down the
 //!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
 //!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
 //! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
@@ -73,7 +74,8 @@ use audious_core::Scope;
 
 use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
 use crate::canyon::{
-	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, PICTURE_LEAD, paint_canyon, smoothstep,
+	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, LINE_BANDS, PICTURE_LEAD, paint_canyon,
+	smoothstep,
 };
 use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
 use crate::clock::local_time;
@@ -151,7 +153,7 @@ pub fn visualizer_rgb(color: VisualizerColor, custom_rgb: Option<u32>) -> u32 {
 /// The Theme Blur Scope colors, from the theme.
 fn theme_scope_colors(cx: &App) -> ScopeColors {
 	ScopeColors {
-		wave: cx.theme().primary,
+		wave: cx.theme().bar,
 		trail: None,
 		background: None,
 	}
@@ -172,7 +174,7 @@ struct LampColors {
 fn theme_lava_colors(cx: &App) -> LampColors {
 	let theme = cx.theme();
 	LampColors {
-		wax: WaxColors::Accent(theme.primary),
+		wax: WaxColors::Accent(theme.bar),
 		dark: theme.dark,
 		background: None,
 	}
@@ -182,7 +184,7 @@ fn theme_lava_colors(cx: &App) -> LampColors {
 fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	let theme = cx.theme();
 	SpectrumColors::TwoColor {
-		bar: theme.primary,
+		bar: theme.bar,
 		background: theme.sidebar,
 	}
 }
@@ -196,13 +198,21 @@ fn tour_number() -> u32 {
 		.map_or(0, |since| since.as_secs() as u32)
 }
 
+/// The sample rate of the music playing now. 48 kHz is a fair guess before the engine has told us.
+fn playing_rate(state: &AppState) -> u32 {
+	state
+		.now
+		.as_ref()
+		.map_or(48_000, |now| now.output.sample_rate)
+}
+
 /// The Theme Canyon colors: the theme's band color for the sky and the low ground, its accent
 /// color for the peaks and the light.
 fn theme_canyon_colors(cx: &App) -> CanyonColors {
 	let theme = cx.theme();
 	CanyonColors::Theme {
 		band: theme.sidebar,
-		accent: theme.primary,
+		accent: theme.bar,
 	}
 }
 
@@ -211,7 +221,7 @@ fn theme_earth_colors(cx: &App) -> EarthColors {
 	let theme = cx.theme();
 	EarthColors::Theme {
 		band: theme.sidebar,
-		accent: theme.primary,
+		accent: theme.bar,
 	}
 }
 
@@ -239,7 +249,7 @@ fn theme_lines_colors(cx: &App) -> LinesColors {
 	let theme = cx.theme();
 	LinesColors::Theme {
 		band: theme.sidebar,
-		accent: theme.primary,
+		accent: theme.bar,
 	}
 }
 
@@ -671,11 +681,12 @@ impl VisualizerPanel {
 		let spectrum = self.spectrum;
 		// Another handle to the same width (copying the pointer, not making a second width).
 		let band_width = Rc::clone(&self.band_width);
+		let in_blocks = cx.theme().style.block_spectrum;
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
 				band_width.set(f32::from(bounds.size.width));
-				paint_spectrum(bounds, spectrum, colors, window)
+				paint_spectrum(bounds, spectrum, colors, in_blocks, window)
 			},
 		)
 		.size_full()
@@ -731,11 +742,7 @@ impl VisualizerPanel {
 		let state = self.state.read(cx);
 		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
-				// As for Spectrum: 48 kHz is a fair guess before the engine has told us.
-				let rate = state
-					.now
-					.as_ref()
-					.map_or(48_000, |now| now.output.sample_rate);
+				let rate = playing_rate(state);
 				let mut samples = vec![0.0; window_len(rate)];
 				snapshot(&scope, &mut samples);
 				measure(&samples, rate, count)
@@ -744,9 +751,26 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Canyon: fly on by the time since the last frame, faster and with a taller line of
-	/// light the louder the newest audio is, shaping both the line and the new land from its
-	/// frequency bands (see [`CanyonScene::advance`]). Returns whether to keep animating.
+	/// For Canyon's line of light: how loud each of [`LINE_BANDS`] frequency bands is in the left
+	/// and in the right channel, as [`Self::band_levels`] gives them, in what is heard now.
+	fn stereo_band_levels(&self, cx: &Context<Self>) -> (Vec<f32>, Vec<f32>) {
+		let state = self.state.read(cx);
+		match (state.transport, state.scope()) {
+			(Transport::Playing, Some(scope)) => {
+				let rate = playing_rate(state);
+				let (left, right) = scope.snapshot_heard_stereo(window_len(rate), PICTURE_LEAD);
+				(
+					measure(&left, rate, LINE_BANDS),
+					measure(&right, rate, LINE_BANDS),
+				)
+			}
+			_ => (Vec::new(), Vec::new()),
+		}
+	}
+
+	/// For Canyon: fly on by the time since the last frame, faster the louder the newest audio is.
+	/// The line of light takes its shape from what is heard, and the land its shape from the line
+	/// (see [`CanyonScene::move_line`] and [`CanyonScene::advance`]). Returns whether to keep animating.
 	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
@@ -755,7 +779,11 @@ impl VisualizerPanel {
 		// What is coming out of the speakers now, so the line jumps with the beat.
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		let bands = self.band_levels(heard, CANYON_BANDS, cx);
-		let moving = self.canyon.advance(elapsed, transport, music, &bands);
+		let (left, right) = self.stereo_band_levels(cx);
+		// The line first: the land it passes over takes its shape.
+		let line_moving = self.canyon.move_line(elapsed, transport, &left, &right);
+		let flying = self.canyon.advance(elapsed, transport, music, &bands);
+		let moving = flying || line_moving;
 		self.last_canyon = moving.then_some(now);
 		moving
 	}

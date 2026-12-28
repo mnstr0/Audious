@@ -16,10 +16,12 @@ pub struct Assets;
 /// Our embedded icon at `path` (e.g. `"icons/play.svg"`), if we have one.
 fn our_icon(path: &str) -> Option<&'static [u8]> {
 	let file = path.strip_prefix("icons/")?;
-	IconName::ALL
-		.iter()
-		.find(|icon| icon.file() == file)
-		.map(|icon| icon.svg())
+	let (file, pixel) = match file.strip_prefix("pixel/") {
+		Some(file) => (file, true),
+		None => (file, false),
+	};
+	let icon = IconName::ALL.iter().find(|icon| icon.file() == file)?;
+	Some(if pixel { icon.pixel_svg() } else { icon.svg() })
 }
 
 impl AssetSource for Assets {
@@ -33,7 +35,7 @@ impl AssetSource for Assets {
 	fn list(&self, path: &str) -> Result<Vec<SharedString>> {
 		Ok(IconName::ALL
 			.iter()
-			.map(|icon| icon.path())
+			.flat_map(|icon| [icon.path(), icon.pixel_path()])
 			.filter(|full| full.starts_with(path))
 			.collect())
 	}
@@ -49,6 +51,10 @@ mod tests {
 			let bytes =
 				our_icon(&icon.path()).unwrap_or_else(|| panic!("{icon:?} has no embedded file"));
 			assert!(bytes.starts_with(b"<svg"), "{icon:?} is not an SVG");
+			let pixel = our_icon(&icon.pixel_path())
+				.unwrap_or_else(|| panic!("{icon:?} has no embedded pixel version"));
+			assert!(pixel.starts_with(b"<svg"), "{icon:?}'s pixels are no SVG");
+			assert_ne!(pixel, bytes, "{icon:?}'s pixel version is the normal one");
 		}
 	}
 

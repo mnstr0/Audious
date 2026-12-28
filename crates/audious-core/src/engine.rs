@@ -82,6 +82,45 @@ fn hold_card(card: Option<&Card>, events: &Sender<Event>) -> Option<CardHold> {
 	}
 }
 
+/// The card, as named in the settings, behind the output device with the id `device` (`None`: the
+/// system's default), so exclusive mode can take over the device in use.
+///
+/// `None` if that isn't known. On Linux that is the usual case: the music goes to the sound
+/// server, which doesn't say which card it plays on.
+pub fn card_of_device(device: Option<&str>) -> Option<String> {
+	#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+	{
+		use cpal::traits::DeviceTrait;
+		let id = match device {
+			Some(id) => id.to_string(),
+			None => output::find_device(None).ok()?.id().ok()?.to_string(),
+		};
+		let cards = card_api::cards().ok()?;
+		let card = cards.iter().find(|card| card.device_id() == id)?;
+		Some(card.selector())
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+	{
+		let _ = device;
+		None
+	}
+}
+
+/// The id of the output device that plays to `card` (named as in the settings) in shared mode, so
+/// leaving exclusive mode can stay on it. `None` on Linux, where shared output goes to the sound
+/// server and not to a card.
+pub fn shared_device_of_card(card: &str) -> Option<String> {
+	#[cfg(any(target_os = "macos", target_os = "windows"))]
+	{
+		card_api::resolve_card(card).ok().map(|c| c.device_id())
+	}
+	#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+	{
+		let _ = card;
+		None
+	}
+}
+
 /// Requests sent to the engine.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -1405,8 +1444,9 @@ impl Engine {
 				true
 			}
 			Err(e) => {
-				let device_gone = output::is_unknown_device(&e);
-				if device_gone {
+				let unavailable =
+					output::is_unknown_device(&e) || matches!(e, Error::DeviceBusy { .. });
+				if unavailable {
 					// The same as losing it while playing: the caller remembers the track, and
 					// pressing play looks for the device again.
 					self.output_lost = true;
@@ -1415,9 +1455,9 @@ impl Engine {
 					// Don't keep a card we can't play on from other programs.
 					self.release_card();
 				}
-				if device_gone {
+				if unavailable {
 					log::warn!("opening the output failed: {e}");
-					self.emit_error(None, lost_output_message(self.card_name()));
+					self.emit_error(None, unavailable_output_message(&e, self.card_name()));
 					self.set_paused(true);
 				} else {
 					self.emit_error(Some(info.path.clone()), e);
@@ -1600,7 +1640,9 @@ impl Engine {
 		let deadline = Instant::now() + DEVICE_SETTLE_WAIT;
 		// The first retry comes straight away: often only our device was out of date.
 		let mut pause = Duration::ZERO;
-		while matches!(&opened, Err(e) if output::is_unknown_device(e)) && Instant::now() < deadline
+		// Waiting doesn't help while another program holds the device.
+		while matches!(&opened, Err(e) if output::is_unknown_device(e) && self.held_output(e).is_none())
+			&& Instant::now() < deadline
 		{
 			std::thread::sleep(pause);
 			pause = DEVICE_RETRY_PAUSE;
@@ -1613,36 +1655,40 @@ impl Engine {
 		opened.map_err(|e| self.explain_busy(e))
 	}
 
-	/// If the exclusive card is held by another process, say who instead of a generic error.
+	/// If the output couldn't be opened because another program holds it, say who instead of
+	/// giving a generic error.
 	fn explain_busy(&self, err: Error) -> Error {
+		self.held_output(&err).unwrap_or(err)
+	}
+
+	/// The [`Error::DeviceBusy`] naming the program that keeps us from the output, if `err` came
+	/// from that and the system tells who it is. Windows never does.
+	fn held_output(&self, err: &Error) -> Option<Error> {
+		let selected = self.config.device.as_deref();
 		#[cfg(target_os = "linux")]
-		if let Some(card) = self
-			.config
-			.exclusive
-			.as_deref()
-			.and_then(|sel| crate::exclusive::resolve_card(sel).ok())
-			&& let Some(h) = crate::exclusive::holder(card.index, card.device)
-			&& h.pid != std::process::id()
 		{
-			return Error::DeviceBusy {
-				device: card.to_string(),
-				holder: Some(h.to_string()),
-			};
+			let output = selected.and_then(output::raw_output);
+			// The sound server's devices don't tell which card they play on, so only look for
+			// one when the system said that a card was busy.
+			if output.is_some() || matches!(err, Error::DeviceBusy { .. }) {
+				return crate::exclusive::held_by_other(output);
+			}
+			None
 		}
-		// On macOS: another app holds the device in hog mode.
+		// While an app holds the default device in hog mode, macOS has no default device: it
+		// gives out one that doesn't exist.
 		#[cfg(target_os = "macos")]
-		if self.config.exclusive.is_some()
-			&& let Some(id) = self.config.device.as_deref()
-			&& let Some(pid) = crate::coreaudio_exclusive::other_hog_owner(id)
 		{
-			let device =
-				cpal::traits::DeviceTrait::description(&self.device).map(|d| d.to_string());
-			return Error::DeviceBusy {
-				device: device.unwrap_or_else(|_| id.to_string()),
-				holder: Some(format!("process {pid}")),
-			};
+			if selected.is_some() || output::is_unknown_device(err) {
+				return crate::coreaudio_exclusive::held_by_other(selected);
+			}
+			None
 		}
-		err
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		{
+			let _ = (selected, err);
+			None
+		}
 	}
 
 	/// In exclusive mode, ask the system what the sound card was really set to and compare that
@@ -2394,6 +2440,17 @@ fn lost_output_message(card: Option<&str>) -> String {
 	)
 }
 
+/// What the user is told when the output can't be opened for now: who is using it, if that is
+/// why, or that it is gone.
+fn unavailable_output_message(error: &Error, card: Option<&str>) -> String {
+	match error {
+		Error::DeviceBusy { .. } => {
+			format!("{error}\n  Playback is paused; press play to try again.")
+		}
+		_ => lost_output_message(card),
+	}
+}
+
 /// Whether nothing else can mix into what we play. `asked`: exclusive mode is on. `card_taken`:
 /// the card was handed to us (the D-Bus reservation on Linux, hog mode on macOS).
 ///
@@ -2723,6 +2780,25 @@ mod tests {
 			e.audible.as_ref().is_some_and(|a| a.index == Some(1))
 		});
 		assert_eq!(errors(&events), Vec::<String>::new());
+	}
+
+	#[test]
+	fn a_busy_output_is_not_called_disconnected() {
+		let busy = Error::DeviceBusy {
+			device: "Speakers".into(),
+			holder: Some("Plex (process 42)".into()),
+		};
+		let told = unavailable_output_message(&busy, None);
+		assert!(
+			told.starts_with("Speakers is in use by Plex (process 42)."),
+			"{told}"
+		);
+		assert!(told.ends_with("press play to try again."), "{told}");
+		let gone = Error::Device("OSStatus: 560947818".into());
+		assert_eq!(
+			unavailable_output_message(&gone, None),
+			lost_output_message(None)
+		);
 	}
 
 	#[test]

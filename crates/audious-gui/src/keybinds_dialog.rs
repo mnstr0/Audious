@@ -5,13 +5,13 @@
 //! `actions::bind_keys`, update it here too; the `every_binding_is_listed` test checks they
 //! still match. The "Menus and popups" group describes the keys bound in `ui/` (dialogs,
 //! settings rows, menus), and the "Playlists panel" group what the track keys do in that
-//! panel; the test leaves both out, and the "Mouse" group too (drags, not key bindings).
+//! panel; the test leaves both out, and the "Mouse" group too (not key bindings).
 
 use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
 use crate::ui::keys::parse_key;
 use crate::ui::menu::shortcut_text;
-use crate::ui::{ActiveTheme, BASE_REM_PX, WindowExt, h_flex, scaled_px, v_flex};
+use crate::ui::{ActiveTheme, BASE_REM_PX, Corners, WindowExt, h_flex, scaled_px, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div};
 
 /// Width of one column of the popup, in pixels at normal size (it grows with Magnification),
@@ -146,8 +146,9 @@ const TRACKS: Group = Group {
 	],
 };
 
-/// Dragging tracks with the mouse, handled in `playlist_view.rs`. "drag" isn't a real key; it
-/// is written like one so it shows in a key box ("Shift+Drag", "⇧Drag" on macOS).
+/// What the mouse does: dragging tracks (handled in `playlist_view.rs`) and seeking with
+/// Alt + scroll (in `workspace.rs`). "drag" and "scroll" aren't real keys; they are written like
+/// keys so they show in a key box ("Shift+Drag", "⇧Drag" on macOS).
 const MOUSE: Group = Group {
 	title: "Mouse",
 	keybinds: &[
@@ -156,6 +157,10 @@ const MOUSE: Group = Group {
 			"Drag tracks: reorder, or copy to another playlist or its tab",
 		),
 		kb(&["shift-drag"], "Move them to the other playlist instead"),
+		kb(
+			&["alt-scroll"],
+			"Seek, anywhere in the window (like scrolling on the seek bar)",
+		),
 	],
 };
 
@@ -231,6 +236,7 @@ const VIEW: Group = Group {
 		kb(&["secondary-b"], "Show / hide library"),
 		kb(&["secondary-p"], "Show / hide playlists panel"),
 		kb(&["secondary-shift-b"], "Show / hide now playing"),
+		kb(&["secondary-shift-a"], "Show / hide the seek bar"),
 		kb(&["secondary-shift-v"], "Show / hide visualizer"),
 		kb(&["shift-v"], "Change visualizer"),
 		kb(&["shift-t"], "Change theme"),
@@ -409,7 +415,7 @@ fn key_box(keys: &str, cx: &App) -> impl IntoElement {
 		.flex_none()
 		.whitespace_nowrap()
 		.px_1p5()
-		.rounded_sm()
+		.corners_sm(theme)
 		.border_1()
 		.border_color(theme.border)
 		.bg(theme.muted)
@@ -436,7 +442,7 @@ mod tests {
 	/// keys come from `ui/`, not `actions::bind_keys`, so they are left out).
 	fn listed_keys() -> Vec<&'static str> {
 		// Two of these describe keys bound elsewhere (the track keys, as the playlists panel and
-		// popups use them), so they would list those keys twice; the mouse group lists drags.
+		// popups use them), so they would list those keys twice; the mouse group has no keys.
 		let described_elsewhere = [POPUPS.title, PLAYLISTS_PANEL.title, MOUSE.title];
 		all_groups()
 			.filter(|group| !described_elsewhere.contains(&group.title))

@@ -40,7 +40,10 @@ mod silence;
 pub mod wasapi_exclusive;
 
 pub use decode::{Decoder, TrackInfo};
-pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};
+pub use engine::{
+	Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode, card_of_device,
+	shared_device_of_card,
+};
 pub use equalizer::EqualizerSettings;
 pub use error::{Error, Result};
 pub use extra_stereo::ExtraStereoSettings;

@@ -25,7 +25,7 @@ use gpui::{
 use super::button::Button;
 use super::keys::bind;
 use super::text_edit::TextEdit;
-use super::{ActiveTheme, IconName, h_flex, rems_from_px};
+use super::{ActiveTheme, Corners, IconName, h_flex, rems_from_px};
 
 actions!(
 	audious_input,
@@ -680,7 +680,7 @@ impl Render for InputState {
 			.line_height(relative(1.3))
 			.when(look.appearance, |d| {
 				d.px_2()
-					.rounded_md()
+					.corners_md(&theme)
 					.bg(theme.background)
 					.border_1()
 					.border_color(if focused { theme.primary } else { theme.border })

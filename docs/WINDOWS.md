@@ -42,6 +42,7 @@ To see the log, use a debug build (without `--release`): the release player has 
 
 - **Shared sound** goes through Windows' mixer, which plays all programs at the one sample rate chosen in Windows' sound settings. Audious shows when Windows converts a track to another rate.
 - **Exclusive (bit-perfect) output** opens the sound card through WASAPI's exclusive mode, at the file's own sample rate. If Windows refuses, turn on "Allow applications to take exclusive control of this device" in the device's sound properties, under Advanced.
+- **Switching to exclusive output** takes over the device you're listening on, and switching back stays on it. While it's on, the speaker button at the bottom picks another device without leaving exclusive output.
 - **Turn the volume down before switching to exclusive output.** It bypasses the mixer, so with many sound cards Windows' own volume no longer applies and only Audious' slider does. The slider changes the samples: playback is bit-perfect only at 100%. Audious doesn't use a card's own volume control on Windows yet.
 - **Media keys** and the track shown in Windows' volume popup and on the lock screen work through Windows' media controls (`media_controls.rs`). Shuffle and repeat aren't offered there.
 - **Track notifications** are Windows' own. To show Audious' name on them, it adds one entry to the registry, under `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\io.github.mnstr0.audious`.

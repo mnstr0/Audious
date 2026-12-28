@@ -6,16 +6,19 @@
 //! playlist of Japanese titles then froze the window for about 300 ms each time it came into
 //! view.
 //!
-//! So, once at startup and on a background thread, we ask fontconfig (which keeps a cache of
-//! which characters each font covers) for a font per script, and draw such text in that font
-//! directly. If no installed font covers a script, its characters would only show as empty
-//! boxes; we show "?" instead, which also avoids the slow search.
+//! So, at startup (and when a theme changes the UI font) and on a background thread, we ask
+//! fontconfig (which keeps a cache of which characters each font covers) for a font per script,
+//! and draw such text in that font directly. If no installed font covers a script, its
+//! characters would only show as empty boxes; we show "?" instead, which also avoids the slow
+//! search.
 
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::Arc;
 
 use gpui::{App, Div, Global, ParentElement, SharedString, Styled, prelude::FluentBuilder};
+
+use crate::ui::{ActiveTheme, Theme};
 
 /// Scripts that UI fonts often lack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,16 +186,34 @@ impl ScriptFonts {
 	}
 }
 
+/// Detect fonts for the theme's UI font, and again whenever a theme with another UI font is
+/// applied (Retro's is monospaced). Call it once, after the first theme is applied.
+pub fn init(cx: &mut App) {
+	let mut detected_for = cx.theme().font_family.clone();
+	start_detection(detected_for.clone(), cx);
+	cx.observe_global::<Theme>(move |cx| {
+		let ui_family = cx.theme().font_family.clone();
+		if ui_family != detected_for {
+			detected_for = ui_family.clone();
+			start_detection(ui_family, cx);
+		}
+	})
+	.detach();
+}
+
 /// Start detecting fonts in the background; when done, store them and redraw.
-pub fn start_detection(ui_family: SharedString, cx: &mut App) {
+fn start_detection(ui_family: SharedString, cx: &mut App) {
 	let installed = cx.text_system().all_font_names();
 	let detect = cx
 		.background_executor()
-		.spawn(async move { ScriptFonts::detect(&ui_family, &installed) });
+		.spawn(async move { (ScriptFonts::detect(&ui_family, &installed), ui_family) });
 	cx.spawn(async move |cx| {
-		let fonts = detect.await;
+		let (fonts, ui_family) = detect.await;
 		// Fails only if the app is closing.
 		cx.update(|cx| {
+			if cx.theme().font_family != ui_family {
+				return; // another theme was applied meanwhile; its own detection takes over
+			}
 			cx.set_global(DetectedFonts(Arc::new(fonts)));
 			cx.refresh_windows();
 		});

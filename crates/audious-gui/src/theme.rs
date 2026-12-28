@@ -17,14 +17,16 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use audious_library::paths;
+use audious_library::settings::{InterfaceStyle, RetroInk};
+use audious_library::{Settings, paths};
 
 use gpui::{App, Global, Hsla, Rgba, SharedString};
 use serde_json::Value;
 
 use crate::cover::{self, DynamicColors, Tone};
+use crate::retro;
 use crate::system_font;
-use crate::ui::{COLOR_KEYS, DEFAULT_DANGER, mix};
+use crate::ui::{COLOR_KEYS, DEFAULT_DANGER, Style, mix};
 
 /// A color theme, loaded from a theme file.
 #[derive(Debug, Clone)]
@@ -350,15 +352,35 @@ fn dynamic_name(tone: Tone) -> &'static str {
 		.map_or("Dynamic", |&(name, _)| name)
 }
 
-/// What the Dynamic themes need to remember between tracks, kept as a GPUI global (one value
-/// for the whole app).
+/// A look that takes colors from the playing track's cover.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CoverTheme {
+	Dynamic(Tone),
+	/// One of the retro interface's own colors, on black (see `retro.rs`).
+	Ink(RetroInk),
+}
+
+impl CoverTheme {
+	/// The look in `cover`'s colors.
+	fn colored(self, cover: Option<&DynamicColors>) -> ColorTheme {
+		match self {
+			Self::Dynamic(tone) => dynamic_theme(cover, tone),
+			Self::Ink(ink) => ink_theme(ink, cover),
+		}
+	}
+}
+
+/// What to remember between tracks and themes to draw the window again, kept as a GPUI global
+/// (one value for the whole app).
 #[derive(Default)]
 struct DynamicState {
 	/// The playing track's cover colors, or `None` if it has no cover (or nothing has played).
 	cover: Option<DynamicColors>,
-	/// The Dynamic theme on screen (picked, or being previewed), if one is, so a new cover
+	/// The theme on screen (picked, or being previewed) if it follows the cover, so a new cover
 	/// should repaint the window.
-	showing: Option<Tone>,
+	showing: Option<CoverTheme>,
+	/// The style the interface is drawn in, whatever colors are showing.
+	style: InterfaceStyle,
 }
 
 impl Global for DynamicState {}
@@ -403,6 +425,19 @@ pub fn dynamic_theme(cover: Option<&DynamicColors>, tone: Tone) -> ColorTheme {
 	}
 }
 
+/// `ink` on black, the black tinted by `cover`'s strongest color.
+fn ink_theme(ink: RetroInk, cover: Option<&DynamicColors>) -> ColorTheme {
+	ColorTheme {
+		name: format!("Retro ({})", ink.label()),
+		dark: true,
+		blur: false,
+		colors: retro::colors(ink, cover.and_then(|c| c.strongest))
+			.into_iter()
+			.map(|(key, color)| (key.to_string(), color))
+			.collect(),
+	}
+}
+
 /// The built-in theme a Dynamic theme of `tone` looks like without a cover: One Light for
 /// Dynamic Light, One Dark for the others. The built-in themes are read once.
 fn plain_theme(tone: Tone) -> &'static ColorTheme {
@@ -421,38 +456,67 @@ fn plain_theme(tone: Tone) -> &'static ColorTheme {
 /// The built-in light theme Dynamic Light looks like without a cover.
 const PLAIN_LIGHT_NAME: &str = "One Light";
 
-/// Tell the Dynamic themes the playing track's cover colors (`None`: the track has no cover).
-/// If a Dynamic theme is on screen and the colors changed, the window is repainted in them.
+/// Tell the themes that follow the cover the playing track's cover colors (`None`: the track has
+/// no cover). If such a theme is on screen and the colors changed, the window is repainted in them.
 pub fn set_cover_colors(cover: Option<DynamicColors>, cx: &mut App) {
 	let state = cx.default_global::<DynamicState>();
 	if state.cover == cover {
 		return; // same album, same colors
 	}
 	state.cover = cover;
-	if let Some(tone) = state.showing {
-		apply_colors(&dynamic_theme(cover.as_ref(), tone), cx);
+	if let Some(showing) = state.showing {
+		apply_colors(&showing.colored(cover.as_ref()), cx);
 		cx.refresh_windows();
 	}
 }
 
-/// True while one of the Dynamic themes (picked, or being previewed) colors the window.
-pub fn dynamic_showing(cx: &App) -> bool {
+/// True while a theme that follows the cover (picked, or being previewed) colors the window:
+/// one of the Dynamic themes, or one of the retro interface's own colors.
+pub fn follows_cover(cx: &App) -> bool {
 	cx.try_global::<DynamicState>()
 		.is_some_and(|state| state.showing.is_some())
 }
 
-/// Apply a theme (and the desktop's fonts) to the app. For the Dynamic themes, the colors
-/// come from the playing track's cover (see [`set_cover_colors`]).
+/// Apply a theme (and the desktop's fonts) to the app, in the style now in use. For the
+/// Dynamic themes, colors come from the playing track's cover (see [`set_cover_colors`]).
 pub fn apply(theme: &ColorTheme, cx: &mut App) {
-	let tone = dynamic_tone(&theme.name);
+	let showing = dynamic_tone(&theme.name).map(CoverTheme::Dynamic);
 	let state = cx.default_global::<DynamicState>();
-	state.showing = tone;
-	match tone {
-		Some(tone) => {
+	state.showing = showing;
+	match showing {
+		Some(showing) => {
 			let cover = state.cover;
-			apply_colors(&dynamic_theme(cover.as_ref(), tone), cx);
+			apply_colors(&showing.colored(cover.as_ref()), cx);
 		}
 		None => apply_colors(theme, cx),
+	}
+}
+
+/// Show the retro interface in `ink`, in place of a theme's colors. With `tint`, the black
+/// behind it follows the playing track's cover; without, it stays black.
+fn apply_ink(ink: RetroInk, tint: bool, cx: &mut App) {
+	let state = cx.default_global::<DynamicState>();
+	state.showing = tint.then_some(CoverTheme::Ink(ink));
+	let cover = state.cover.filter(|_| tint);
+	apply_colors(&ink_theme(ink, cover.as_ref()), cx);
+}
+
+/// Apply the look the user chose in `settings`: its style, in the retro color if one is on
+/// screen, else in the theme called `name` out of `themes`.
+pub fn apply_chosen(settings: &Settings, name: &str, themes: &[ColorTheme], cx: &mut App) {
+	cx.default_global::<DynamicState>().style = settings.style;
+	if let Some(ink) = settings.retro_ink_shown() {
+		apply_ink(ink, settings.retro_cover_tint, cx);
+	} else if let Some(theme) = themes.iter().find(|t| t.name == name) {
+		apply(theme, cx);
+	}
+}
+
+/// The parts that make up the style called `style` in the settings.
+fn style_parts(style: InterfaceStyle) -> Style {
+	match style {
+		InterfaceStyle::Standard => Style::STANDARD,
+		InterfaceStyle::Retro => Style::RETRO,
 	}
 }
 
@@ -460,6 +524,8 @@ pub fn apply(theme: &ColorTheme, cx: &mut App) {
 fn apply_colors(theme: &ColorTheme, cx: &mut App) {
 	let mut ours = crate::ui::Theme::from_colors(theme.dark, |key| theme.color(key));
 	ours.blurred = theme.blur;
+	let style = cx.default_global::<DynamicState>().style;
+	ours.style = style_parts(style);
 	// Fonts: the desktop's choice, else a default. A family that isn't installed is skipped,
 	// because GPUI crashes when asked to draw text in a missing font.
 	let system = system_font::detect();
@@ -469,14 +535,20 @@ fn apply_colors(theme: &ColorTheme, cx: &mut App) {
 	}
 	let mono = pick_font(&[&system.mono], installed)
 		.or_else(|| first_installed(COMMON_MONO_FONTS, installed));
+	let has_mono = mono.is_some();
 	if let Some(f) = mono {
 		ours.mono_font_family = f.into();
 	}
 	ours.serif_font_family = serif_font(&ours.font_family, installed)
 		.map(SharedString::from)
 		.unwrap_or_else(|| ours.font_family.clone());
+	// Some styles are monospaced throughout, if there is such a font.
+	if ours.style.mono_text && has_mono {
+		ours.font_family = ours.mono_font_family.clone();
+		ours.serif_font_family = ours.mono_font_family.clone();
+	}
 	cx.set_global(ours);
-	log::info!("theme: {}", theme.name);
+	log::info!("theme: {}, style: {style:?}", theme.name);
 }
 
 /// Monospace fonts found on most Linux desktops (then Menlo, which every Mac has, and Consolas,
@@ -801,6 +873,7 @@ mod tests {
 			cover: colors("#f4f0e8", "#202020", "#c01010"),
 			dark: colors("#2a2620", "#f4f0e8", "#e03030"),
 			light: colors("#faf6ee", "#1a1a1a", "#b00a0a"),
+			strongest: None,
 		};
 		for (name, tone) in DYNAMIC_THEMES {
 			let theme = dynamic_theme(Some(&cover), tone);
@@ -857,6 +930,24 @@ mod tests {
 			"Dynamic Light"
 		);
 		assert_eq!(dynamic_tone("One Dark"), None);
+	}
+
+	#[test]
+	fn the_normal_style_is_the_default() {
+		assert_eq!(style_parts(InterfaceStyle::default()), Style::STANDARD);
+		assert_eq!(style_parts(InterfaceStyle::Retro), Style::RETRO);
+	}
+
+	#[test]
+	fn retro_is_not_in_the_list_of_themes() {
+		assert!(
+			!installed_themes()
+				.iter()
+				.any(|t| t.name.starts_with("Retro"))
+		);
+		for (key, _) in retro::colors(RetroInk::Amber, None) {
+			assert!(COLOR_KEYS.contains(&key), "{key} is not a color name");
+		}
 	}
 
 	#[test]

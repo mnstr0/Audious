@@ -20,7 +20,7 @@ use gpui::{
 use super::button::Button;
 use super::keys::bind;
 use super::overlay;
-use super::{ActiveTheme, Icon, IconName, h_flex, rems_from_px, v_flex};
+use super::{ActiveTheme, Corners, Icon, IconName, h_flex, rems_from_px, v_flex};
 
 actions!(audious_menu, [SelectPrevious, SelectNext, Confirm, Dismiss]);
 
@@ -472,7 +472,7 @@ impl Render for PopupMenu {
 						.h(rems_from_px(ENTRY_HEIGHT))
 						.px_2()
 						.gap_2()
-						.rounded_sm()
+						.corners_sm(&theme)
 						.whitespace_nowrap()
 						.when(highlighted, |row| row.bg(theme.list_hover))
 						.when(*disabled, |row| {
@@ -543,7 +543,7 @@ impl Render for PopupMenu {
 			.text_sm()
 			.border_1()
 			.border_color(theme.border)
-			.rounded_md()
+			.corners_md(&theme)
 			.shadow_lg()
 			// The entries scroll inside the padding and border, not under them, so an entry
 			// scrolled to the edge isn't cut off.
