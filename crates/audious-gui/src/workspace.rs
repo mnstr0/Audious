@@ -2260,7 +2260,20 @@ impl Workspace {
 		.detach();
 	}
 
-	/// Playlist ▸ Remove Duplicates: take out every extra copy of a file in the current playlist
+	/// Playlist ▸ Remove Duplicate Playlists: close every extra copy of a playlist and say how
+	/// many went (Reopen Closed Playlist brings them back).
+	fn remove_duplicate_playlists(
+		&mut self,
+		_: &RemoveDuplicatePlaylists,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let removed = update_state(&self.state, cx, |s| s.remove_duplicate_playlists());
+		let note = duplicate_playlists_removed_message(removed);
+		window.push_notification(Notification::info(note), cx);
+	}
+
+	/// Playlist ▸ Remove Duplicate Tracks: take out every extra copy of a file in the current playlist
 	/// and say how many went (Undo brings them back).
 	fn remove_duplicates(
 		&mut self,
@@ -3631,6 +3644,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::open_files))
 			.on_action(cx.listener(Self::import_playlist))
 			.on_action(cx.listener(Self::export_playlist))
+			.on_action(cx.listener(Self::remove_duplicate_playlists))
 			.on_action(cx.listener(Self::remove_duplicates))
 			.on_action(cx.listener(Self::export_all_playlists))
 			.on_action(cx.listener(Self::import_from_audacious))
@@ -3718,7 +3732,19 @@ fn scroll_seeks(held: &Modifiers) -> bool {
 	*held == Modifiers::alt()
 }
 
-/// The note shown after Playlist ▸ Remove Duplicates took `removed` tracks out of `playlist`.
+/// The note shown after Playlist ▸ Remove Duplicate Playlists closed `removed` playlists. It
+/// says how to get them back, because Undo doesn't reopen playlists.
+fn duplicate_playlists_removed_message(removed: usize) -> String {
+	match removed {
+		0 => "No duplicate playlists".into(),
+		1 => "Removed 1 duplicate playlist. Reopen Closed Playlist brings it back.".into(),
+		n => format!(
+			"Removed {n} duplicate playlists. Reopen Closed Playlist brings them back one by one."
+		),
+	}
+}
+
+/// The note shown after Playlist ▸ Remove Duplicate Tracks took `removed` tracks out of `playlist`.
 fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 	match removed {
 		0 => format!("No duplicate tracks in \u{201c}{playlist}\u{201d}"),
@@ -3840,6 +3866,22 @@ mod tests {
 	fn dim_layer_uses_the_chosen_strength() {
 		assert_eq!(dim_layer_ends(false, 0.15), (0.0, 0.15));
 		assert_eq!(dim_layer_ends(true, 0.25), (0.25, 0.0));
+	}
+
+	#[test]
+	fn duplicate_playlists_removed_message_counts_playlists() {
+		assert_eq!(
+			duplicate_playlists_removed_message(0),
+			"No duplicate playlists"
+		);
+		assert_eq!(
+			duplicate_playlists_removed_message(1),
+			"Removed 1 duplicate playlist. Reopen Closed Playlist brings it back."
+		);
+		assert_eq!(
+			duplicate_playlists_removed_message(3),
+			"Removed 3 duplicate playlists. Reopen Closed Playlist brings them back one by one."
+		);
 	}
 
 	#[test]

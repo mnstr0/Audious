@@ -47,7 +47,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | `Shift + Q` / `Shift + E` (`Ctrl + Shift + PgUp` / `PgDn`) | Move the playlist tab left / right |
 | `Ctrl + T` | New playlist |
 | `Ctrl + W` | Close playlist (`Ctrl + Shift + T` brings it back) |
-| `Ctrl + Shift + T` | Reopen the last closed playlist (closed with `Ctrl + W`, its tab's ✕ or the playlists panel) |
+| `Ctrl + Shift + T` | Reopen the last closed playlist (closed with `Ctrl + W`, its tab's ✕, the playlists panel or Remove Duplicate Playlists) |
 | `F2` | Rename playlist |
 | `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
 | `Ctrl + Shift + F` | Find and play a release (`Enter` plays it, or `↓` then `F` / `Space`) |
