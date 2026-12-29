@@ -27,7 +27,7 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 
 - Fast library scan (incremental, parallel) and fuzzy search by artist, release and title
 - Playlist tabs saved as M3U8 and restored between sessions
-- The playing track's row fills up as it plays
+- The playing track's row can fill up as it plays (switch it on in **Settings → Customization → Playlist**)
 - Import M3U/M3U8, PLS, XSPF, ASX, WPL and Audacious `.audpl` playlists; export to the formats Audacious can save
 - Bring over all your Audacious playlists and its music folder in one step (**File → Import Audacious Playlists and Library**)
 

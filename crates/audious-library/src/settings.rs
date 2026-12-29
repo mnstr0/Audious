@@ -159,6 +159,11 @@ pub struct Settings {
 	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
 	/// play/pause icon on the playing track). On by default.
 	pub show_position_column: bool,
+	/// Fill the playing track's row in the playlist as it plays, like a seek bar behind its
+	/// text. Off for new installs, but on for settings saved before this option existed, when
+	/// the row always filled.
+	#[serde(default = "row_progress_in_older_files")]
+	pub show_row_progress: bool,
 	/// Show the tab bar above the playlist, with a tab for each playlist. On by default.
 	pub show_playlist_tabs: bool,
 	/// Darken the whole window a little while music is paused or stopped. Off by default.
@@ -747,6 +752,11 @@ pub struct Resume {
 	pub position_ms: u64,
 }
 
+/// [`Settings::show_row_progress`] for a settings file that doesn't mention it.
+fn row_progress_in_older_files() -> bool {
+	true
+}
+
 impl Default for Settings {
 	fn default() -> Self {
 		Self {
@@ -814,6 +824,7 @@ impl Default for Settings {
 			show_seek_bar: true,
 			seek_bar_at_top: false,
 			show_position_column: true,
+			show_row_progress: false,
 			show_playlist_tabs: true,
 			dim_when_paused: false,
 			dim_intensity: DIM_MEDIUM,
@@ -1157,6 +1168,15 @@ mod tests {
 		assert!(older.show_position_column);
 		let hidden: Settings = serde_json::from_str(r#"{"show_position_column": false}"#).unwrap();
 		assert!(!hidden.show_position_column);
+	}
+
+	#[test]
+	fn row_progress_is_off_for_new_installs_but_stays_on_in_older_files() {
+		assert!(!Settings::default().show_row_progress);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(older.show_row_progress);
+		let hidden: Settings = serde_json::from_str(r#"{"show_row_progress": false}"#).unwrap();
+		assert!(!hidden.show_row_progress);
 	}
 
 	#[test]

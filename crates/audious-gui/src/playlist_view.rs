@@ -318,15 +318,17 @@ struct DrawnState {
 	left_row: Option<usize>,
 	transport: Transport,
 	/// How far the playing row is filled, in the seek bar's steps so the two move together. 0
-	/// while another playlist is playing.
+	/// while another playlist is playing, or if the user switched the fill off.
 	row_fill: u32,
-	/// How far the row on `left_row` is filled: where the playlist will carry on from.
+	/// How far the row on `left_row` is filled: where the playlist will carry on from. Also 0
+	/// if the user switched the fill off.
 	left_fill: u32,
 }
 
 impl DrawnState {
 	fn of(s: &AppState) -> Self {
 		let playing_row = s.playing_row(s.session.active);
+		let show_progress = s.settings.show_row_progress;
 		Self {
 			active: s.session.active,
 			playlist_count: s.session.playlists.len(),
@@ -336,14 +338,15 @@ impl DrawnState {
 			left_row: s.left_row(s.session.active),
 			transport: s.transport,
 			row_fill: match playing_row {
-				Some(_) => {
+				Some(_) if show_progress => {
 					let (position, length) = s.playing_position();
 					seek_step(position, length)
 				}
-				None => 0,
+				_ => 0,
 			},
 			left_fill: s
 				.left_position(s.session.active)
+				.filter(|_| show_progress)
 				.map_or(0, |(position, length)| seek_step(position, length)),
 		}
 	}
@@ -2873,6 +2876,7 @@ mod tests {
 	#[test]
 	fn the_playing_row_fills_in_step_with_the_seek_bar() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.settings.show_row_progress = true;
 		s.new_playlist("A", vec!["/a".into()]);
 		s.new_playlist("B", vec!["/b".into()]);
 		s.play_playlist(0, 0);
@@ -2884,6 +2888,27 @@ mod tests {
 		// With another playlist shown there is no row to fill, so nothing to redraw.
 		s.session.active = 1;
 		assert_eq!(DrawnState::of(&s).row_fill, 0);
+	}
+
+	#[test]
+	fn rows_stay_unfilled_with_row_progress_switched_off() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.settings.show_row_progress = true;
+		s.new_playlist("A", vec!["/a".into()]);
+		s.new_playlist("B", vec!["/b".into()]);
+		s.play_playlist(0, 0);
+		s.apply_event(track_started(0, "/a"));
+		s.position = Duration::from_secs(50);
+		s.duration = Some(Duration::from_secs(200));
+		s.session.active = 0;
+		assert!(DrawnState::of(&s).row_fill > 0);
+		s.settings.show_row_progress = false;
+		assert_eq!(DrawnState::of(&s).row_fill, 0);
+		// Nor does the row a playlist was left on, once another playlist plays.
+		s.play_playlist(1, 0);
+		s.session.active = 0;
+		assert!(s.left_position(0).is_some());
+		assert_eq!(DrawnState::of(&s).left_fill, 0);
 	}
 
 	#[test]

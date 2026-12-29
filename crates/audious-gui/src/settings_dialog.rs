@@ -887,6 +887,11 @@ fn customize_playlist_page(ctx: &Ctx) -> SettingPage {
 		)
 		.group(
 			SettingGroup::new()
+				.title("Playing track")
+				.item(row_progress_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
 				.title("Tabs")
 				.item(playlist_tabs_item(ctx)),
 		)
@@ -921,6 +926,22 @@ fn position_column_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"The # column with each track's place in the playlist, and the play or pause icon on \
 		 the playing track.",
+	)
+}
+
+/// The switch that turns the playing row's fill on or off.
+fn row_progress_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Show progress in the playing row",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.show_row_progress,
+			move |on, cx| update_state(&write, cx, |s| s.settings.show_row_progress = on),
+		),
+	)
+	.description(
+		"Fill the playing track's row as it plays, in step with the seek bar. A playlist you \
+		 left partway through a track shows where it will carry on.",
 	)
 }
 
