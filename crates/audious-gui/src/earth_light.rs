@@ -11,7 +11,7 @@
 //! **Sunlight** crossing the air is knocked about by its molecules, blue light much more than
 //! red, so what reaches the ground from a low sun has turned orange (see [`sunlight_table`]).
 //!
-//! **Clouds** ([`crate::earth_maps`]) float over the ground, are lit by the same reddened
+//! **Clouds** ([`crate::new_earth_weather`]) float over the ground, are lit by the same reddened
 //! sunlight, brighter on the side facing the sun, and cast shadows away from it. They turn
 //! warm at sunset (see [`Light::cloud_sunlight`]), while the ground below fades through blue.
 //!
@@ -99,29 +99,25 @@ const OVERHANG: f32 = 2.5;
 const LAST_HAZE: f32 = 0.028;
 const LAST_SQUARES: f32 = 3.0;
 
-/// How white a cloud in full sunlight is, how solid the thickest is, how dark a shadow it
-/// casts, and how much its sunny side stands out.
+/// How white a cloud in full sunlight is, how dark a shadow it casts, and how strongly its side
+/// facing the sun stands out. The last two are as in New Earth (see [`crate::new_earth_light`]).
 const CLOUD_WHITE: f32 = 0.95;
-const CLOUD_SOLID: f32 = 0.96;
-const CLOUD_SHADOW: f32 = 0.75;
-const CLOUD_ROUND: f32 = 0.6;
+const CLOUD_SHADOW: f32 = 0.72;
+const CLOUD_RELIEF: f32 = 1.1;
 /// Clouds tower up, so their sides catch a low sun that only skims the ground: how much of its
 /// light they get, and the sun's angles (as for [`SUNSET`]) where that starts and is full.
 const CLOUD_SIDES: f32 = 0.035;
 const CLOUD_SIDES_REACH: (f32, f32) = (SUNSET - 0.09, SUNSET + 0.07);
-/// How high the clouds are (Earth radii), and how far from under a cloud its shadow falls at
-/// most. That is further than real shadows fall, or the clouds' soft edges would cover them.
-const CLOUD_HEIGHT: f32 = 0.004;
-const SHADOW_REACH: f32 = 0.045;
-/// How far the sun is from straight overhead (the sine of the angle) where shadows fall about
-/// 0.7 of that far. The smaller it is, the sooner they come out from under their clouds.
-const SHADOW_COMES_OUT: f32 = 0.25;
+/// How high the clouds are (Earth radii). Real ones are lower; this shows their shadows.
+const CLOUD_HEIGHT: f32 = 0.0045;
+/// How far their shadows can fall (Earth radii), however low the sun.
+const LONGEST_SHADOW: f32 = 0.022;
 /// How wide a patch of cloud is averaged, next to how far apart the places looked at are: wide
 /// enough that a bright cloud's edge spreads over a few squares of the sheet, or it would look
 /// blocky. The same for the clouds' shadows, and how many spots long a patch is at most by the
 /// globe's edge.
-const CLOUD_SOFT: f32 = 2.0;
-const SHADOW_SOFT: f32 = 1.2;
+const CLOUD_SOFT: f32 = 1.5;
+const SHADOW_SOFT: f32 = 1.5;
 const MOST_SPOTS: f32 = 6.0;
 
 /// The sun's reflection on the sea: how tight its wide shine and its bright middle are, and
@@ -437,12 +433,22 @@ impl<'a> Light<'a> {
 	/// How thick the clouds are over `p`, after their drift, on average over a patch `across` wide
 	/// (an angle, radians).
 	fn cloud(&self, p: Vector, across: f32) -> f32 {
-		let Some(maps) = self.maps else {
-			return 0.0;
-		};
+		self.maps.map_or(0.0, |maps| {
+			maps.clouds().clouds(self.under_clouds(p), across)
+		})
+	}
+
+	/// The same, much quicker but less smooth: good enough for a shadow's soft edge.
+	fn cloud_roughly(&self, p: Vector, across: f32) -> f32 {
+		self.maps.map_or(0.0, |maps| {
+			maps.clouds().clouds_roughly(self.under_clouds(p), across)
+		})
+	}
+
+	/// `p` on the globe, as a place on the map of the clouds, which have drifted over it.
+	fn under_clouds(&self, p: Vector) -> Vector {
 		let (sin, cos) = self.drift;
-		let still = (p.0 * cos - p.2 * sin, p.1, p.2 * cos + p.0 * sin);
-		maps.clouds(still, across)
+		(p.0 * cos - p.2 * sin, p.1, p.2 * cos + p.0 * sin)
 	}
 
 	/// The same for the clouds seen at `p` along `direction`, on average over what lies between
@@ -578,24 +584,35 @@ impl<'a> Light<'a> {
 		let cloud = self.cloud_seen(above, direction, steep.max(1e-3));
 		// A little way towards the sun: what is there shades this place.
 		let across = plus(self.sun, scaled(place, -up));
-		let towards = plus(place, scaled(across, shadow_reach(length(across))));
-		// Shadows are soft, so one look at a wider patch will do.
+		let patch = self.apart / self.camera.ground_scale(place);
 		let shading = if up > -0.1 {
-			let across = SHADOW_SOFT * self.apart / self.camera.ground_scale(towards);
-			self.cloud(towards, across / steep.max(0.25))
+			let fall = shadow_reach(up);
+			let towards = normalised(plus(place, scaled(across, fall)));
+			self.cloud_roughly(towards, SHADOW_SOFT * patch + 0.3 * fall)
 		} else {
 			0.0
 		};
+		// Where the clouds get thinner towards the sun, their side catches its light; where they
+		// get thicker, others stand in the way.
+		let slope = if cloud > 0.01 && up > -0.1 {
+			let patch = CLOUD_SOFT * patch;
+			let towards = normalised(plus(above, scaled(across, 0.004 + patch)));
+			cloud - self.cloud_roughly(towards, patch)
+		} else {
+			0.0
+		};
+		let relief = (1.0 + CLOUD_RELIEF * slope * (1.0 - 0.6 * up.max(0.0))).clamp(0.45, 1.5);
 
 		// Low sun lights slanted ground a little more than a flat floor would get.
 		let facing = low_sun_boost(facing);
 		let lit = brightness(sun) * facing;
 		let shadow = 1.0 - CLOUD_SHADOW * shading;
-		let solid = CLOUD_SOLID * cloud * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
-		let round = (1.0 + CLOUD_ROUND * (cloud - shading)).clamp(0.5, 1.5);
+		// Thin cloud is see-through; thick cloud hides everything.
+		let thick = 1.0 - (1.0 - cloud).max(0.0).powf(1.5);
+		let solid = thick * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
 		let cloud_sun = self.cloud_sunlight(up).map(|light| light * uncovered);
 		let cloud_light =
-			|k: usize| CLOUD_WHITE * (cloud_sun[k] * round + sky) + night * MOONLIT[k];
+			|k: usize| CLOUD_WHITE * (cloud_sun[k] * relief + sky) + night * MOONLIT[k];
 		let sea = self.maps.map_or(1.0, |maps| maps.sea(place));
 		let shine = if sea > 0.0 {
 			self.shine(place, direction, sea * shadow * uncovered)
@@ -666,11 +683,10 @@ impl<'a> Light<'a> {
 	}
 }
 
-/// How far a cloud's shadow falls (Earth radii), next to `off`: how far the sun is from straight
-/// overhead (the sine of the angle). Under a sun right overhead the shadow is hidden by its cloud,
-/// but it soon comes out as the sun gets lower.
-fn shadow_reach(off: f32) -> f32 {
-	SHADOW_REACH / off.hypot(SHADOW_COMES_OUT)
+/// How far towards the sun the cloud is whose shadow falls on a place (Earth radii) where the sun
+/// is `up` in the sky (the sine of its angle): the lower the sun, the further.
+fn shadow_reach(up: f32) -> f32 {
+	(CLOUD_HEIGHT / up.max(0.05)).min(LONGEST_SHADOW)
 }
 
 /// How much light a slope gets where a flat floor would get `facing` (0 to 1): a little more
@@ -994,14 +1010,13 @@ mod tests {
 	}
 
 	#[test]
-	fn shadows_soon_come_out_from_under_their_clouds() {
-		let falls = |off: f32| off * shadow_reach(off);
+	fn shadows_grow_as_the_sun_sinks_but_only_so_far() {
+		// How far a shadow falls with the sun `off` from overhead (the sine of the angle).
+		let falls = |off: f32| off * shadow_reach((1.0 - off * off).sqrt());
 		assert_eq!(falls(0.0), 0.0, "the sun is right overhead");
-		// Already with the sun 20 degrees from overhead.
-		assert!(falls(0.34) > 0.75 * SHADOW_REACH, "{}", falls(0.34));
 		for k in 0..100 {
 			let (near, far) = (falls(k as f32 / 100.0), falls((k + 1) as f32 / 100.0));
-			assert!(near < far && far <= SHADOW_REACH, "{near} then {far}");
+			assert!(near < far && far <= LONGEST_SHADOW, "{near} then {far}");
 		}
 	}
 

@@ -118,8 +118,8 @@ const STAR_TINT: f32 = 0.45;
 /// basins, in small steps so the edges between them stay soft.
 const DEEP_SEA_SHADES: [f32; 4] = [0.10, 0.19, 0.28, 0.38];
 /// How long before they are shown new clouds are asked for (seconds of scene time), so they are
-/// ready in good time.
-const CLOUDS_AHEAD: f32 = 10.0;
+/// ready in good time, even on a slow computer or in a debug build.
+const CLOUDS_AHEAD: f32 = 60.0;
 /// How fast the clouds drift eastwards over the ground (radians a second of scene time): slow
 /// enough to notice only over a whole shot.
 const CLOUD_DRIFT: f32 = 0.0004;
@@ -130,7 +130,7 @@ const FINEST: f32 = 2.0;
 /// How long a stretch of scene time (seconds) the sheets are worked out for. They glide from
 /// its start to its end (see [`crate::earth_sheet`]), and the next stretch follows on. The picture
 /// moves by a pixel or two in that time, less than one of their squares.
-const STRETCH: f32 = 1.0 / 15.0;
+const STRETCH: f32 = 1.0 / 12.0;
 /// The land's smallest squares are this much bigger than the light's, as its map is coarser than
 /// the clouds look. Its sheet has to be exact, though: its soft mottling looks like shadows, and
 /// any jump in it like shadows flickering.
@@ -143,10 +143,11 @@ const ICE_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.004,
 	bright: 0.008,
 };
-/// Bright clouds need as much care as the dark: any less exact and their squares show.
+/// The same as New Earth's: the clouds are so finely torn that being more exact about the bright
+/// ones takes longer than there is, and doesn't show.
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
-	dark: 0.006,
-	bright: 0.006,
+	dark: 0.008,
+	bright: 0.016,
 };
 
 /// How far from the globe's edge (pixels) the ground's grain stays (see [`crate::earth_grain`]).

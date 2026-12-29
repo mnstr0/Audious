@@ -1,4 +1,4 @@
-//! The weather in the New Earth visualizer: a map of the clouds round the whole globe.
+//! The weather in the Earth and New Earth visualizers: a map of the clouds round the whole globe.
 //!
 //! The clouds the PS3 wraps round its Earth are a satellite's: storms wound into spirals with long
 //! fronts trailing behind them, sheets of fine dapples over the cooler seas, and clumps of
@@ -228,6 +228,11 @@ impl Weather {
 				});
 			}
 		});
+		Self::from_map(map)
+	}
+
+	/// The clouds on `map`, with the smaller versions of it worked out.
+	fn from_map(map: Vec<u8>) -> Self {
 		let mut maps = vec![map];
 		for level in 1..MAPS {
 			let next = halved(&maps[level - 1], COLUMNS >> (level - 1));
@@ -397,5 +402,77 @@ mod tests {
 		};
 		storm.wind(far, &mut wound);
 		assert_eq!((wound.from, wound.front, wound.swept), (far, 0.0, 0.0));
+	}
+
+	#[test]
+	fn cloud_edges_are_feathered_without_sharp_bends() {
+		// Clear sky west of longitude 0, solid cloud east of it.
+		let mut map = vec![0; COLUMNS * ROWS];
+		for row in map.chunks_mut(COLUMNS) {
+			row[COLUMNS / 2..].fill(255);
+		}
+		let weather = Weather::from_map(map);
+		let square = 360.0 / COLUMNS as f32;
+		// Looked at ten times in every square, from two squares before the edge to two after.
+		let covers: Vec<f32> = (-20..=20)
+			.map(|k| weather.clouds(on_globe(k as f32 / 10.0 * square, 10.0), 0.0))
+			.collect();
+		assert!(covers[0] < 0.01 && covers[40] > 0.99, "{covers:?}");
+		let steps: Vec<f32> = covers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+		for pair in steps.windows(2) {
+			// Mixing only the nearest squares, the slope would jump by 0.1 at once.
+			assert!((pair[1] - pair[0]).abs() < 0.03, "{steps:?}");
+		}
+	}
+
+	/// The clouds of `weather`, looked at every few degrees.
+	fn sky(weather: u32) -> Vec<f32> {
+		let winds = Winds::new(weather);
+		let mut sky = Vec::new();
+		for latitude in (-75..=75).step_by(3) {
+			for longitude in (-180..180).step_by(3) {
+				sky.push(winds.clouds(on_globe(longitude as f32, latitude as f32)));
+			}
+		}
+		sky
+	}
+
+	#[test]
+	fn every_weather_has_its_own_clouds_but_about_as_many() {
+		let skies: Vec<Vec<f32>> = (0..12).map(|k| sky((unit(k) * 4e9) as u32)).collect();
+		let average = |sky: &[f32]| sky.iter().sum::<f32>() / sky.len() as f32;
+		for (k, sky) in skies.iter().enumerate() {
+			let cover = average(sky);
+			assert!((0.12..0.5).contains(&cover), "{cover}");
+			// No two skies have clouds in the same places.
+			for other in &skies[..k] {
+				let apart: Vec<f32> = sky.iter().zip(other).map(|(a, b)| (a - b).abs()).collect();
+				assert!(average(&apart) > 0.5 * cover, "{}", average(&apart));
+			}
+		}
+	}
+
+	#[test]
+	fn clouds_gather_in_the_wet_belts_with_gaps_between() {
+		// The mean cover, and the share that is nearly clear, round the globe at one latitude
+		// either side of the equator, over several skies.
+		let skies = [0, 1, 2, 3].map(Winds::new);
+		let round = |latitude: f32| {
+			let mut covers = Vec::new();
+			for winds in &skies {
+				for longitude in -180..180 {
+					for latitude in [latitude, -latitude] {
+						covers.push(winds.clouds(on_globe(longitude as f32, latitude)));
+					}
+				}
+			}
+			let clear = covers.iter().filter(|cover| **cover < 0.02).count();
+			let count = covers.len() as f32;
+			(covers.iter().sum::<f32>() / count, clear as f32 / count)
+		};
+		let (stormy, dry) = (round(55.0), round(24.0));
+		assert!(stormy.0 > dry.0, "{stormy:?} {dry:?}");
+		// Thin dapples and streaks lie over much of the dry belts.
+		assert!(stormy.1 > 0.2 && dry.1 > 0.2, "{stormy:?} {dry:?}");
 	}
 }
