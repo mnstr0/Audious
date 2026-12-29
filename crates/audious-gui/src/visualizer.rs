@@ -47,19 +47,17 @@
 //!   color, seen by turns from close by and from further back (see [`crate::new_lines`]). Closer to
 //!   the PS3's menu background and music player than Lines.
 //!   Only in its own colors.
-//! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
+//! - **Valleys**: a flight over a dreamlike land built from the music, past a glowing line that
 //!   shows its spectrum (the left channel on the left, the right one on the right, treble in the
 //!   middle) and sends a pulse of light down the
 //!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
-//!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
-//! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
+//!   [`crate::valleys`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
+//! - **Theme Valleys**: Valleys in the theme's band color (sky and low ground) and accent color
 //!   (peaks and light) in every scene.
-//! - **Dynamic Canyon**: Canyon in colors from the playing track's cover, picked like Dynamic
-//!   Lines'. Tracks without a cover use the Theme Canyon colors.
-//! - **Classic Canyon**: the app's first Canyon, one winding canyon of sunlit rock at dusk (see
-//!   [`crate::classic_canyon`]).
-//! - **New Canyons**: a rippling sheet of canyons filmed from every side, whose colors change with
-//!   the angle it is seen from, under a wide band of light (see [`crate::new_canyons`]). Its idea
+//! - **Dynamic Valleys**: Valleys in colors from the playing track's cover, picked like Dynamic
+//!   Lines'. Tracks without a cover use the Theme Valleys colors.
+//! - **Canyons**: a rippling sheet of canyons filmed from every side, whose colors change with
+//!   the angle it is seen from, under a wide band of light (see [`crate::canyons`]). Its idea
 //!   comes from the PS3's Canyon visualizer too; the drawing is our own.
 //! - **Earth**: the planet filmed from orbit in slow camera moves, with real sunlight, air and
 //!   city lights (see [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer
@@ -87,11 +85,7 @@ use gpui::{
 use audious_core::Scope;
 
 use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
-use crate::canyon::{
-	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, LINE_BANDS, PICTURE_LEAD, paint_canyon,
-	smoothstep,
-};
-use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
+use crate::canyons::{self, CanyonsScene};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
@@ -102,7 +96,6 @@ use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
-use crate::new_canyons::{self, NewCanyonsScene};
 use crate::new_earth::{NewEarthScene, NewEarthSheets, paint_new_earth};
 use crate::new_earth_weather::Weather;
 use crate::new_lines::{Sky, paint_new_lines};
@@ -111,6 +104,10 @@ use crate::silk::SILK_BANDS;
 use crate::spectrogram::{self, Spectrogram, SpectrogramColors};
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport, seed};
+use crate::valleys::{
+	GroundCache, LINE_BANDS, PICTURE_LEAD, VALLEYS_BANDS, ValleysColors, ValleysScene,
+	paint_valleys, smoothstep,
+};
 
 /// The length of one frame when the visualizer is limited to 60 frames per second.
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
@@ -220,7 +217,7 @@ fn theme_spectrogram_colors(cx: &App) -> SpectrogramColors {
 	}
 }
 
-/// A number for Canyon's tour of its scenes, from the clock, so each start of the app takes a
+/// A number for Valleys' tour of its scenes, from the clock, so each start of the app takes a
 /// different route.
 fn tour_number() -> u32 {
 	SystemTime::now()
@@ -237,11 +234,11 @@ fn playing_rate(state: &AppState) -> u32 {
 		.map_or(48_000, |now| now.output.sample_rate)
 }
 
-/// The Theme Canyon colors: the theme's band color for the sky and the low ground, its accent
+/// The Theme Valleys colors: the theme's band color for the sky and the low ground, its accent
 /// color for the peaks and the light.
-fn theme_canyon_colors(cx: &App) -> CanyonColors {
+fn theme_valleys_colors(cx: &App) -> ValleysColors {
 	let theme = cx.theme();
-	CanyonColors::Theme {
+	ValleysColors::Theme {
 		band: theme.sidebar,
 		accent: theme.bar,
 	}
@@ -296,7 +293,7 @@ pub struct VisualizerPanel {
 	/// For the Blur Scopes: the waveforms of the last few ticks.
 	blur_scope: BlurScope,
 	/// For the Blur Scopes: the smoke the old waveforms make, kept from frame to frame. Shared
-	/// with the canvas that paints it, like `canyon_ground` below.
+	/// with the canvas that paints it, like `valleys_ground` below.
 	blur_smoke: Rc<RefCell<Smoke>>,
 	/// For Lava Lamp: where the wax is and how hot the lamp is.
 	lava: LavaLamp,
@@ -317,7 +314,7 @@ pub struct VisualizerPanel {
 	/// value, and `Cell` lets either change it without needing `&mut`; both are for use on one
 	/// thread, which is all the UI uses.
 	band_width: Rc<Cell<f32>>,
-	/// For Spectrogram: the picture so far, shared with its canvas like `canyon_ground` below, and
+	/// For Spectrogram: the picture so far, shared with its canvas like `valleys_ground` below, and
 	/// when it last moved on.
 	spectrogram: Rc<RefCell<Spectrogram>>,
 	last_spectrogram: Option<Instant>,
@@ -326,30 +323,26 @@ pub struct VisualizerPanel {
 	/// For Lines: when the scene was last moved on; `None` while paused or still, so it doesn't
 	/// jump when playback resumes.
 	last_lines: Option<Instant>,
-	/// For Canyon: where the flight is.
-	canyon: CanyonScene,
-	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
+	/// For Valleys: where the flight is.
+	valleys: ValleysScene,
+	/// For Valleys: when the flight was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
-	last_canyon: Option<Instant>,
-	/// For Canyon: each ground point's height, kept from frame to frame. It is shared with the
-	/// canvas that paints Canyon (which runs after `render` returns) through an `Rc`, a pointer
+	last_valleys: Option<Instant>,
+	/// For Valleys: each ground point's height, kept from frame to frame. It is shared with the
+	/// canvas that paints Valleys (which runs after `render` returns) through an `Rc`, a pointer
 	/// both can hold; `RefCell` lets the painting change it through that shared pointer.
-	canyon_ground: Rc<RefCell<GroundCache>>,
-	/// For Classic Canyon: the same three as for Canyon.
-	classic_canyon: ClassicCanyonScene,
-	last_classic_canyon: Option<Instant>,
-	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
-	/// For New Canyons: the flight and its land, shared with the canvas like `canyon_ground`, and when
+	valleys_ground: Rc<RefCell<GroundCache>>,
+	/// For Canyons: the flight and its land, shared with the canvas like `valleys_ground`, and when
 	/// it last moved on.
-	new_canyons: Rc<RefCell<NewCanyonsScene>>,
-	last_new_canyons: Option<Instant>,
+	canyons: Rc<RefCell<CanyonsScene>>,
+	last_canyons: Option<Instant>,
 	/// For Earth: how far its film has got; `None` before the first visit.
 	earth: Option<EarthScene>,
 	/// For Earth: when the film was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_earth: Option<Instant>,
 	/// For Earth: its land and light as last painted, shared with its canvas like
-	/// `canyon_ground`.
+	/// `valleys_ground`.
 	earth_sheets: Rc<RefCell<EarthSheets>>,
 	/// For Earth: the maps that are ready, with the clouds showing now and those coming next (see
 	/// [`Self::current_earth_maps`]). Shared with its canvas.
@@ -406,14 +399,11 @@ impl VisualizerPanel {
 			last_spectrogram: None,
 			lines: LinesScene::default(),
 			last_lines: None,
-			canyon: CanyonScene::on_tour(tour_number()),
-			last_canyon: None,
-			canyon_ground: Rc::default(),
-			classic_canyon: ClassicCanyonScene::default(),
-			last_classic_canyon: None,
-			classic_canyon_ground: Rc::default(),
-			new_canyons: Rc::new(RefCell::new(NewCanyonsScene::on_tour(tour_number()))),
-			last_new_canyons: None,
+			valleys: ValleysScene::on_tour(tour_number()),
+			last_valleys: None,
+			valleys_ground: Rc::default(),
+			canyons: Rc::new(RefCell::new(CanyonsScene::on_tour(tour_number()))),
+			last_canyons: None,
 			earth: None,
 			last_earth: None,
 			earth_sheets: Rc::default(),
@@ -521,17 +511,17 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Dynamic Canyon: the playing track's cover colors (see [`Self::dynamic_cover`]), or
-	/// the Theme Canyon colors. Uses the same cover colors as Dynamic Lines: a background, a
+	/// For Dynamic Valleys: the playing track's cover colors (see [`Self::dynamic_cover`]), or
+	/// the Theme Valleys colors. Uses the same cover colors as Dynamic Lines: a background, a
 	/// line color picked to stand out against it, and a third color for the haze and light.
-	fn dynamic_canyon_colors(&mut self, cx: &Context<Self>) -> CanyonColors {
+	fn dynamic_valleys_colors(&mut self, cx: &Context<Self>) -> ValleysColors {
 		match self.dynamic_cover(cx) {
-			Some(grid) => CanyonColors::Dynamic {
+			Some(grid) => ValleysColors::Dynamic {
 				background: grid.scope_background,
 				line: grid.scope_wave,
 				light: grid.scope_trail,
 			},
-			None => theme_canyon_colors(cx),
+			None => theme_valleys_colors(cx),
 		}
 	}
 
@@ -831,7 +821,7 @@ impl VisualizerPanel {
 		moving
 	}
 
-	/// For Lines and Canyon: how loud the music is, as a level from 0 to 1 (see [`level`]).
+	/// For Lines and Valleys: how loud the music is, as a level from 0 to 1 (see [`level`]).
 	/// Paused, stopped or without an audio device it is 0. `snapshot` picks which audio is
 	/// measured.
 	fn music_level(&self, snapshot: fn(&Scope, &mut [f32]), cx: &Context<Self>) -> f32 {
@@ -846,7 +836,7 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Lines and Canyon: how loud each of `count` frequency bands is (decibels, bass first, see
+	/// For Lines and Valleys: how loud each of `count` frequency bands is (decibels, bass first, see
 	/// [`measure`]), or nothing when no music is playing. `snapshot` picks which audio is measured.
 	fn band_levels(
 		&self,
@@ -866,7 +856,7 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Canyon's line of light: how loud each of [`LINE_BANDS`] frequency bands is in the left
+	/// For Valleys' line of light: how loud each of [`LINE_BANDS`] frequency bands is in the left
 	/// and in the right channel, as [`Self::band_levels`] gives them, in what is heard now.
 	fn stereo_band_levels(&self, cx: &Context<Self>) -> (Vec<f32>, Vec<f32>) {
 		let state = self.state.read(cx);
@@ -883,58 +873,40 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Canyon: fly on by the time since the last frame, faster the louder the newest audio is.
+	/// For Valleys: fly on by the time since the last frame, faster the louder the newest audio is.
 	/// The line of light takes its shape from what is heard, and the land its shape from the line
-	/// (see [`CanyonScene::move_line`] and [`CanyonScene::advance`]). Returns whether to keep animating.
-	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
+	/// (see [`ValleysScene::move_line`] and [`ValleysScene::advance`]). Returns whether to keep animating.
+	fn update_valleys(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
-		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
+		let elapsed = self.last_valleys.map_or(Duration::ZERO, |last| now - last);
 		let transport = self.state.read(cx).transport;
 		let music = self.music_level(Scope::snapshot_smoothed, cx);
 		// What is coming out of the speakers now, so the line jumps with the beat.
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
-		let bands = self.band_levels(heard, CANYON_BANDS, cx);
+		let bands = self.band_levels(heard, VALLEYS_BANDS, cx);
 		let (left, right) = self.stereo_band_levels(cx);
 		// The line first: the land it passes over takes its shape.
-		let line_moving = self.canyon.move_line(elapsed, transport, &left, &right);
-		let flying = self.canyon.advance(elapsed, transport, music, &bands);
+		let line_moving = self.valleys.move_line(elapsed, transport, &left, &right);
+		let flying = self.valleys.advance(elapsed, transport, music, &bands);
 		let moving = flying || line_moving;
-		self.last_canyon = moving.then_some(now);
+		self.last_valleys = moving.then_some(now);
 		moving
 	}
 
-	/// For Classic Canyon: fly on, as [`Self::update_canyon`] does for Canyon.
-	fn update_classic_canyon(&mut self, cx: &Context<Self>) -> bool {
+	/// For Canyons: fly on by the time since the last frame, with the music that is heard now (see
+	/// [`CanyonsScene::advance`]). Returns whether to keep animating.
+	fn update_canyons(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
-		let elapsed = self
-			.last_classic_canyon
-			.map_or(Duration::ZERO, |last| now - last);
-		let transport = self.state.read(cx).transport;
-		let music = self.music_level(Scope::snapshot_smoothed, cx);
-		let bands = self.band_levels(Scope::snapshot_smoothed, CANYON_BANDS, cx);
-		let moving = self
-			.classic_canyon
-			.advance(elapsed, transport, music, &bands);
-		self.last_classic_canyon = moving.then_some(now);
-		moving
-	}
-
-	/// For New Canyons: fly on by the time since the last frame, with the music that is heard now (see
-	/// [`NewCanyonsScene::advance`]). Returns whether to keep animating.
-	fn update_new_canyons(&mut self, cx: &Context<Self>) -> bool {
-		let now = Instant::now();
-		let elapsed = self
-			.last_new_canyons
-			.map_or(Duration::ZERO, |last| now - last);
+		let elapsed = self.last_canyons.map_or(Duration::ZERO, |last| now - last);
 		let transport = self.state.read(cx).transport;
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		let level = self.music_level(heard, cx);
-		let bands = self.band_levels(heard, new_canyons::BANDS, cx);
+		let bands = self.band_levels(heard, canyons::BANDS, cx);
 		let moving = self
-			.new_canyons
+			.canyons
 			.borrow_mut()
 			.advance(elapsed, transport, level, &bands);
-		self.last_new_canyons = moving.then_some(now);
+		self.last_canyons = moving.then_some(now);
 		moving
 	}
 
@@ -1036,41 +1008,24 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	fn render_canyon(
+	fn render_valleys(
 		&mut self,
-		colors: CanyonColors,
+		colors: ValleysColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
-		if self.update_canyon(cx) {
+		if self.update_valleys(cx) {
 			self.request_next_frame(window, cx);
 		}
-		// `CanyonScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
+		// `ValleysScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
-		let scene = self.canyon;
+		let scene = self.valleys;
 		// Copying the `Rc` only copies the pointer; both point to the same cache.
-		let ground = Rc::clone(&self.canyon_ground);
+		let ground = Rc::clone(&self.valleys_ground);
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				paint_canyon(bounds, scene, colors, &mut ground.borrow_mut(), window);
-			},
-		)
-		.size_full()
-		.into_any_element()
-	}
-
-	fn render_classic_canyon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		if self.update_classic_canyon(cx) {
-			self.request_next_frame(window, cx);
-		}
-		// Copied for the canvas, as in `render_canyon`.
-		let scene = self.classic_canyon;
-		let ground = Rc::clone(&self.classic_canyon_ground);
-		canvas(
-			|_, _, _| {},
-			move |bounds, _, window, _| {
-				paint_classic_canyon(bounds, scene, &mut ground.borrow_mut(), window);
+				paint_valleys(bounds, scene, colors, &mut ground.borrow_mut(), window);
 			},
 		)
 		.size_full()
@@ -1151,11 +1106,11 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	fn render_new_canyons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		if self.update_new_canyons(cx) {
+	fn render_canyons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_canyons(cx) {
 			self.request_next_frame(window, cx);
 		}
-		let scene = Rc::clone(&self.new_canyons);
+		let scene = Rc::clone(&self.canyons);
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| scene.borrow_mut().paint(bounds, window),
@@ -1292,26 +1247,22 @@ impl Render for VisualizerPanel {
 				self.shown = None;
 				self.render_new_lines(window, cx)
 			}
-			VisualizerPreset::Canyon => {
+			VisualizerPreset::Valleys => {
 				self.shown = None;
-				self.render_canyon(CanyonColors::Classic, window, cx)
+				self.render_valleys(ValleysColors::Classic, window, cx)
 			}
-			VisualizerPreset::ThemeCanyon => {
+			VisualizerPreset::ThemeValleys => {
 				self.shown = None;
-				let colors = theme_canyon_colors(cx);
-				self.render_canyon(colors, window, cx)
+				let colors = theme_valleys_colors(cx);
+				self.render_valleys(colors, window, cx)
 			}
-			VisualizerPreset::DynamicCanyon => {
-				let colors = self.dynamic_canyon_colors(cx);
-				self.render_canyon(colors, window, cx)
+			VisualizerPreset::DynamicValleys => {
+				let colors = self.dynamic_valleys_colors(cx);
+				self.render_valleys(colors, window, cx)
 			}
-			VisualizerPreset::ClassicCanyon => {
+			VisualizerPreset::Canyons => {
 				self.shown = None;
-				self.render_classic_canyon(window, cx)
-			}
-			VisualizerPreset::NewCanyons => {
-				self.shown = None;
-				self.render_new_canyons(window, cx)
+				self.render_canyons(window, cx)
 			}
 			VisualizerPreset::Earth => {
 				self.shown = None;
@@ -1347,8 +1298,8 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::DynamicLines
 			| VisualizerPreset::ThemeRibbons
 			| VisualizerPreset::DynamicRibbons
-			| VisualizerPreset::ThemeCanyon
-			| VisualizerPreset::DynamicCanyon
+			| VisualizerPreset::ThemeValleys
+			| VisualizerPreset::DynamicValleys
 			| VisualizerPreset::ThemeEarth
 			| VisualizerPreset::DynamicEarth => cx.theme().sidebar,
 			VisualizerPreset::BlurScope
@@ -1357,9 +1308,8 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
 			| VisualizerPreset::NewLines
-			| VisualizerPreset::Canyon
-			| VisualizerPreset::ClassicCanyon
-			| VisualizerPreset::NewCanyons
+			| VisualizerPreset::Valleys
+			| VisualizerPreset::Canyons
 			| VisualizerPreset::Earth
 			| VisualizerPreset::NewEarth => black(),
 		};

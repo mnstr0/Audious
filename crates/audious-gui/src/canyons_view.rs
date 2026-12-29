@@ -1,13 +1,13 @@
-//! The camera of the New Canyons visualizer (see [`crate::new_canyons`]), and how it finds what it
+//! The camera of the Canyons visualizer (see [`crate::canyons`]), and how it finds what it
 //! sees of the land.
 //!
 //! The picture is worked out in narrow upright *columns*. Everything a column shows lies along one
 //! straight way over the land, so [`trace`] follows that way from near to far. Land that reaches higher
 //! up the picture than all the land before it can be seen. The rest is hidden and never painted.
 
-use crate::canyon::smoothstep;
-use crate::new_canyons_land::{AHEAD, HALF_WIDTH, Land, Point};
-use crate::new_canyons_shots::{Rgb, Shot, blend};
+use crate::canyons_land::{AHEAD, HALF_WIDTH, Land, Point};
+use crate::canyons_shots::{Rgb, Shot, blend};
+use crate::valleys::smoothstep;
 
 use gpui::{Bounds, Pixels};
 
@@ -280,9 +280,9 @@ fn see(seen: &mut Vec<Seen>, new: Seen, shortest: f32) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::new_canyons::BANDS;
-	use crate::new_canyons_land::Music;
-	use crate::new_canyons_shots::{TOUR_ROUND, shot_at};
+	use crate::canyons::BANDS;
+	use crate::canyons_land::Music;
+	use crate::canyons_shots::{TOUR_ROUND, shot_at};
 	use gpui::{point, px, size};
 
 	/// Bands from a tall, narrow one to a flat strip.

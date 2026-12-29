@@ -10,13 +10,13 @@
 //! A few more shots go to look at an eclipse, and join the others only while there is one (see
 //! [`eclipse_shot_at`]).
 
-use crate::canyon::smoothstep;
 use crate::earth_eclipse::{Eclipse, MoonShadow};
 use crate::earth_globe::{
 	Aim, Vector, cross, dot, latitude_of, longitude_of, normalised, plus, scaled, surface,
 };
 use crate::earth_sky::Sky;
 use crate::lines::unit;
+use crate::valleys::smoothstep;
 
 /// How long the picture takes to fade to black, and back again, on either side of a change of
 /// shot (seconds).

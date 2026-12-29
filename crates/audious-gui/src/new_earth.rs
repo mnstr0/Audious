@@ -30,7 +30,6 @@ use std::time::Duration;
 
 use gpui::{Bounds, ContentMask, Hsla, Pixels, Point, Rgba, Window, fill, point, px};
 
-use crate::canyon::smoothstep;
 use crate::earth::{EarthColors, fade_between, globe_map, paint_shapes, place_seen, slope_shift};
 use crate::earth_globe::{
 	Camera, Outline, Vector, disc_outline, fill_path, latitude_of, layer_shapes, longitude_of,
@@ -44,6 +43,7 @@ use crate::new_earth_light::{EarthMaps, Light, SunGlare, globe_radius};
 use crate::new_earth_shots::{aim, darkness, moment, showing};
 use crate::new_earth_weather::Weather;
 use crate::state::Transport;
+use crate::valleys::smoothstep;
 
 /// How long the film takes to reach full speed after play is pressed, and to drift to a halt after a
 /// stop. (Pausing freezes it at once.)

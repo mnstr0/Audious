@@ -24,13 +24,13 @@
 //! **The music.** Louder music makes the veil swell, glow and move faster, each frequency band sends
 //! a ripple along it (see [`Strings`]), and treble makes the glitter sparkle.
 
-use crate::canyon::{lerp, smoothstep};
 use crate::lava_lamp::mix;
 use crate::lines::{
 	LinesScene, View, circle, coasted, daylight, defocus, flake_angle, life_envelope, shimmer,
 	twilight, unit, wandered,
 };
 use crate::silk::{Point3, Strings, dot, facing, minus, paint_strip, spot, unit_long};
+use crate::valleys::{lerp, smoothstep};
 
 use gpui::{
 	Bounds, BoxShadow, ContentMask, Corners, Hsla, Pixels, Rgba, Window, fill, hsla,

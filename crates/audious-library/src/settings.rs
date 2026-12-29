@@ -384,24 +384,27 @@ pub enum VisualizerPreset {
 	#[serde(alias = "new-ribbons")]
 	NewLines,
 	/// A flight through canyons and valleys built from the music, past a glowing line that
-	/// follows it. The land rolls by in scenes, each with its own colors. Inspired by the PS3's
-	/// Canyon visualizer, drawn from scratch.
-	Canyon,
-	/// Canyon in colors from the theme: its band color for the sky and the low
+	/// follows it. The land rolls by in scenes, each with its own colors. Inspired by
+	/// the PS3's Canyon visualizer, drawn from scratch.
+	/// Its first name was Canyon, and Classic Canyon was an older version of it, so settings
+	/// saved under those names load as this.
+	#[serde(alias = "canyon", alias = "classic-canyon")]
+	Valleys,
+	/// Valleys in colors from the theme: its band color for the sky and the low
 	/// ground, its accent color for the peaks and the light.
-	ThemeCanyon,
-	/// Canyon colored from the playing track's album art: the sky and low ground take the
+	#[serde(alias = "theme-canyon")]
+	ThemeValleys,
+	/// Valleys colored from the playing track's album art: the sky and low ground take the
 	/// cover's most common color, the line of light its boldest color, and the peaks and the
 	/// horizon a third color from the cover where it has one. Tracks without art use the
-	/// Theme Canyon colors.
-	DynamicCanyon,
-	/// The app's first Canyon: one winding canyon of sunlit rock at dusk, whose floor is shaped by
-	/// the music as it appears at the far end. Only in its own colors.
-	ClassicCanyon,
+	/// Theme Valleys colors.
+	#[serde(alias = "dynamic-canyon")]
+	DynamicValleys,
 	/// A rippling sheet of canyons filmed from every side, whose colors change with the angle it is
 	/// seen from, under a wide band of light. Inspired by the PS3's Canyon visualizer, drawn from
 	/// scratch. Only in its own colors.
-	NewCanyons,
+	#[serde(alias = "new-canyons")]
+	Canyons,
 	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
@@ -420,7 +423,7 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 27] = [
+	pub const ALL: [VisualizerPreset; 26] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -439,11 +442,10 @@ impl VisualizerPreset {
 		VisualizerPreset::ThemeRibbons,
 		VisualizerPreset::DynamicRibbons,
 		VisualizerPreset::NewLines,
-		VisualizerPreset::Canyon,
-		VisualizerPreset::ThemeCanyon,
-		VisualizerPreset::DynamicCanyon,
-		VisualizerPreset::ClassicCanyon,
-		VisualizerPreset::NewCanyons,
+		VisualizerPreset::Valleys,
+		VisualizerPreset::ThemeValleys,
+		VisualizerPreset::DynamicValleys,
+		VisualizerPreset::Canyons,
 		VisualizerPreset::Earth,
 		VisualizerPreset::ThemeEarth,
 		VisualizerPreset::DynamicEarth,
@@ -460,7 +462,7 @@ impl VisualizerPreset {
 				| VisualizerPreset::DynamicSpectrogram
 				| VisualizerPreset::DynamicLines
 				| VisualizerPreset::DynamicRibbons
-				| VisualizerPreset::DynamicCanyon
+				| VisualizerPreset::DynamicValleys
 				| VisualizerPreset::DynamicEarth
 		)
 	}
@@ -486,11 +488,10 @@ impl VisualizerPreset {
 			VisualizerPreset::ThemeRibbons => "Theme Ribbons",
 			VisualizerPreset::DynamicRibbons => "Dynamic Ribbons",
 			VisualizerPreset::NewLines => "New Lines",
-			VisualizerPreset::Canyon => "Canyon",
-			VisualizerPreset::ThemeCanyon => "Theme Canyon",
-			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
-			VisualizerPreset::ClassicCanyon => "Classic Canyon",
-			VisualizerPreset::NewCanyons => "New Canyons",
+			VisualizerPreset::Valleys => "Valleys",
+			VisualizerPreset::ThemeValleys => "Theme Valleys",
+			VisualizerPreset::DynamicValleys => "Dynamic Valleys",
+			VisualizerPreset::Canyons => "Canyons",
 			VisualizerPreset::Earth => "Earth",
 			VisualizerPreset::ThemeEarth => "Theme Earth",
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
@@ -520,11 +521,10 @@ impl VisualizerPreset {
 			VisualizerPreset::ThemeRibbons => "Ribbons in the theme's colors.",
 			VisualizerPreset::DynamicRibbons => "Ribbons in colors from the release art.",
 			VisualizerPreset::NewLines => "A sheer veil of light, shedding fine glitter.",
-			VisualizerPreset::Canyon => "A flight down a canyon shaped by the music.",
-			VisualizerPreset::ThemeCanyon => "Canyon in the theme's colors.",
-			VisualizerPreset::DynamicCanyon => "Canyon in colors from the release art.",
-			VisualizerPreset::ClassicCanyon => "The original canyon, sunlit at dusk.",
-			VisualizerPreset::NewCanyons => "Rippling canyons that shimmer as you fly past.",
+			VisualizerPreset::Valleys => "A flight through valleys shaped by the music.",
+			VisualizerPreset::ThemeValleys => "Valleys in the theme's colors.",
+			VisualizerPreset::DynamicValleys => "Valleys in colors from the release art.",
+			VisualizerPreset::Canyons => "Rippling canyons that shimmer as you fly past.",
 			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
@@ -1731,13 +1731,12 @@ mod tests {
 	}
 
 	#[test]
-	fn canyon_presets_are_saved_under_their_names() {
+	fn valleys_and_canyons_presets_are_saved_under_their_names() {
 		let cases = [
-			(VisualizerPreset::Canyon, r#""canyon""#),
-			(VisualizerPreset::ThemeCanyon, r#""theme-canyon""#),
-			(VisualizerPreset::DynamicCanyon, r#""dynamic-canyon""#),
-			(VisualizerPreset::ClassicCanyon, r#""classic-canyon""#),
-			(VisualizerPreset::NewCanyons, r#""new-canyons""#),
+			(VisualizerPreset::Valleys, r#""valleys""#),
+			(VisualizerPreset::ThemeValleys, r#""theme-valleys""#),
+			(VisualizerPreset::DynamicValleys, r#""dynamic-valleys""#),
+			(VisualizerPreset::Canyons, r#""canyons""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1745,6 +1744,21 @@ mod tests {
 			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 			assert_eq!(loaded, preset);
 			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
+	}
+
+	#[test]
+	fn the_old_canyon_names_load_as_valleys_and_canyons() {
+		let cases = [
+			(r#""canyon""#, VisualizerPreset::Valleys),
+			(r#""theme-canyon""#, VisualizerPreset::ThemeValleys),
+			(r#""dynamic-canyon""#, VisualizerPreset::DynamicValleys),
+			(r#""classic-canyon""#, VisualizerPreset::Valleys),
+			(r#""new-canyons""#, VisualizerPreset::Canyons),
+		];
+		for (old_name, preset) in cases {
+			let loaded: VisualizerPreset = serde_json::from_str(old_name).unwrap();
+			assert_eq!(loaded, preset, "{old_name}");
 		}
 	}
 

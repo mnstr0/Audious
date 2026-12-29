@@ -19,7 +19,6 @@
 //! its own. One see-through color can say both, so all of it is drawn as one sheet (see
 //! [`crate::earth_sheet`]).
 
-use crate::canyon::smoothstep;
 use crate::earth_globe::{
 	Camera, Vector, dot, limb_at, normalised, plus, project_far, scaled, stretched_unit,
 };
@@ -27,6 +26,7 @@ use crate::earth_maps::{Ground, Rgb};
 use crate::earth_sheet::Ink;
 use crate::earth_sky::sun_shows;
 use crate::new_earth_weather::Weather;
+use crate::valleys::smoothstep;
 
 /// How much of the red, green and blue light coming straight down the air's molecules scatter: the
 /// real air's, for light of 640, 550 and 450 millionths of a millimetre.

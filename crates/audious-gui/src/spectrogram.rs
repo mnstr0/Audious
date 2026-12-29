@@ -25,10 +25,10 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer};
 
-use crate::canyon::PICTURE_LEAD;
 use crate::lava_lamp::{hot_zone_color, mix};
 use crate::spectrum::{adjust_boost, level_from_db, window_len};
 use crate::state::Transport;
+use crate::valleys::PICTURE_LEAD;
 
 /// How many pitches each column shows: about two for every semitone.
 pub const ROWS: usize = 192;

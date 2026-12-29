@@ -16,11 +16,11 @@
 use std::sync::OnceLock;
 use std::thread;
 
-use crate::canyon::smoothstep;
 use crate::earth_globe::{Vector, degrees};
 use crate::earth_ice::IceSheets;
 use crate::earth_land::{ICE, LAND, NEAR_DESERT, SAND, WATER};
 use crate::lines::unit;
+use crate::valleys::smoothstep;
 
 /// How many squares the maps are across and down.
 pub const COLUMNS: usize = 1440;

@@ -1,4 +1,4 @@
-//! The land of the New Canyons visualizer (see [`crate::new_canyons`]): a long sheet of heights that
+//! The land of the Canyons visualizer (see [`crate::canyons`]): a long sheet of heights that
 //! grows far ahead of the camera, and how it ripples, heaves and shines in every frame.
 //!
 //! The sheet is a grid. Each of its *rows* runs across the flight. What a row is born with (its
@@ -7,12 +7,12 @@
 
 use std::f32::consts::TAU;
 
-use crate::canyon::{lerp, smoothstep, value_noise};
+use crate::canyons::BANDS;
+use crate::canyons_shots::{Rgb, Shot, blend};
+use crate::canyons_view::View;
 use crate::lines::unit;
-use crate::new_canyons::BANDS;
-use crate::new_canyons_shots::{Rgb, Shot, blend};
-use crate::new_canyons_view::View;
 use crate::spectrum::level_at;
+use crate::valleys::{lerp, smoothstep, value_noise};
 
 /// How many points a row has. They are one world unit apart, as the rows are.
 const COLUMNS: usize = 161;

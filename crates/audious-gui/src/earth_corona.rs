@@ -13,7 +13,6 @@ use std::f32::consts::{PI, TAU};
 
 use gpui::{Hsla, Window, fill, hsla, px};
 
-use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
 use crate::earth_eclipse::{MoonShadow, SUN_RADIUS};
 use crate::earth_globe::{
@@ -22,6 +21,7 @@ use crate::earth_globe::{
 use crate::earth_sheet::Ink;
 use crate::earth_sky::{MOON_RADIUS, Sky, circle, glow, round_outline, sun_disc_color};
 use crate::lava_lamp::mix;
+use crate::valleys::smoothstep;
 
 /// How many corners the Moon's black disc has.
 const MOON_POINTS: usize = 160;

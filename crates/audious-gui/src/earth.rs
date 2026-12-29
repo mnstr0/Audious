@@ -35,7 +35,6 @@ use gpui::{
 	PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px,
 };
 
-use crate::canyon::smoothstep;
 use crate::earth_corona::Corona;
 use crate::earth_eclipse::eclipse_in;
 use crate::earth_globe::{
@@ -63,6 +62,7 @@ use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
 use crate::lines::eased;
 use crate::state::Transport;
+use crate::valleys::smoothstep;
 
 /// How long the turning takes to reach full speed after play is pressed, and to drift to a
 /// halt after a stop. (Pausing freezes it at once.)

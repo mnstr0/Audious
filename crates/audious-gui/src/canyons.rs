@@ -1,19 +1,19 @@
-//! The New Canyons visualizer: a flight over a sheet of canyons that shimmers as the angle you see it
+//! The Canyons visualizer: a flight over a sheet of canyons that shimmers as the angle you see it
 //! from changes, while a wide band of light sweeps over it and sets it rippling with the music.
 //!
 //! The idea comes from the PS3's Canyon music visualizer, looked at afresh: how its presets and its
-//! drawing really work, and nothing carried over from Canyon (see [`crate::canyon`]). Only ideas are
+//! drawing really work, and nothing carried over from Valleys (see [`crate::valleys`]). Only ideas are
 //! borrowed. The shapes, numbers, colors and drawing here are our own.
 //!
 //! - *Color comes from the viewing angle.* There is no sun. Land facing the camera shows one color and
 //!   land seen from the side another, so every slope changes as the camera passes (see
-//!   [`crate::new_canyons_shots::Shot::color_facing`]).
+//!   [`crate::canyons_shots::Shot::color_facing`]).
 //! - *A band of light* moves ahead of the camera, wide and soft, and brightest on high ground. The land
 //!   carries on past it.
 //! - *The land moves.* It ripples around the band, heaves with the music inside it, and far ahead it
-//!   stands taller and settles as it comes nearer (see [`crate::new_canyons_land`]).
+//!   stands taller and settles as it comes nearer (see [`crate::canyons_land`]).
 //! - *The camera looks any way*: down, up, to the side or back, through narrow and very wide lenses
-//!   (see [`crate::new_canyons_shots`]). It keeps a steady height: where peaks are higher than the
+//!   (see [`crate::canyons_shots`]). It keeps a steady height: where peaks are higher than the
 //!   camera, it flies along a valley.
 //! - *Film*: blurred edges away from the focus, and a little grain.
 //!
@@ -24,7 +24,7 @@
 //!
 //! **Drawing.** For every few pixels across the picture, the view is followed out over the land from
 //! near to far, and only what isn't hidden is painted, as upright rectangles (see
-//! [`crate::new_canyons_view`]).
+//! [`crate::canyons_view`]).
 //!
 //! **Left out.** GPUI has no shaders of our own and can't read back the last frame, so a true focus blur
 //! and true feedback aren't possible. Here only the edges of the land are blurred. Painting the last few
@@ -33,10 +33,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::canyons_land::{Land, Music};
+use crate::canyons_shots::{Rgb, TOUR_ROUND, shot_at};
+use crate::canyons_view::{Strip, View, trace};
 use crate::lines::{eased, followed, unit};
-use crate::new_canyons_land::{Land, Music};
-use crate::new_canyons_shots::{Rgb, TOUR_ROUND, shot_at};
-use crate::new_canyons_view::{Strip, View, trace};
 use crate::spectrum::Spectrum;
 use crate::state::Transport;
 
@@ -66,7 +66,7 @@ const GRAIN: f32 = 12.0;
 const GRAIN_RATE: f32 = 24.0;
 
 /// The flight, the land under it, and what it needs to paint them.
-pub struct NewCanyonsScene {
+pub struct CanyonsScene {
 	/// How long the camera has flown (seconds), which picks the shot, and how far (world units).
 	time: f32,
 	distance: f32,
@@ -80,13 +80,13 @@ pub struct NewCanyonsScene {
 	grain: Arc<RenderImage>,
 }
 
-impl NewCanyonsScene {
+impl CanyonsScene {
 	/// A flight about to start. `number` picks the shot it starts with.
 	pub fn on_tour(number: u32) -> Self {
 		let mut spectrum = Spectrum::default();
 		spectrum.set_bar_count(BANDS);
 		let time = unit(number) * TOUR_ROUND;
-		NewCanyonsScene {
+		CanyonsScene {
 			time,
 			distance: 0.0,
 			speed: 0.0,
@@ -230,7 +230,7 @@ mod tests {
 	const FRAME: Duration = Duration::from_millis(20);
 
 	/// `scene` after `frames` more frames of music with every band at `db`.
-	fn play(scene: &mut NewCanyonsScene, frames: usize, db: f32) {
+	fn play(scene: &mut CanyonsScene, frames: usize, db: f32) {
 		for _ in 0..frames {
 			assert!(scene.advance(FRAME, Transport::Playing, 0.8, &[db; BANDS]));
 		}
@@ -238,7 +238,7 @@ mod tests {
 
 	#[test]
 	fn pausing_freezes_and_stopping_settles() {
-		let mut scene = NewCanyonsScene::on_tour(0);
+		let mut scene = CanyonsScene::on_tour(0);
 		play(&mut scene, 100, -20.0);
 		let (time, distance) = (scene.time, scene.distance);
 		assert!(!scene.advance(FRAME, Transport::Paused, 0.8, &[]));
@@ -251,7 +251,7 @@ mod tests {
 	#[test]
 	fn loudness_does_not_change_the_flight() {
 		let flown = |db: f32| {
-			let mut scene = NewCanyonsScene::on_tour(5);
+			let mut scene = CanyonsScene::on_tour(5);
 			play(&mut scene, 200, db);
 			scene.distance
 		};
@@ -260,7 +260,7 @@ mod tests {
 
 	#[test]
 	fn a_very_long_step_is_harmless() {
-		let mut scene = NewCanyonsScene::on_tour(u32::MAX);
+		let mut scene = CanyonsScene::on_tour(u32::MAX);
 		play(&mut scene, 100, -20.0);
 		let before = scene.distance;
 		let hour = Duration::from_secs(3600);

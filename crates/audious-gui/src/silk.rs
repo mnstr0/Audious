@@ -29,9 +29,9 @@
 use std::f32::consts::PI;
 use std::time::Duration;
 
-use crate::canyon::{lerp, smoothstep};
 use crate::lava_lamp::mix;
 use crate::lines::{LinesColors, View};
+use crate::valleys::{lerp, smoothstep};
 
 use gpui::{
 	Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, linear_color_stop, linear_gradient,

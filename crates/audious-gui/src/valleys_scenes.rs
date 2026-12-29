@@ -1,5 +1,5 @@
-//! The scenes the Canyon visualizer flies through (see [`crate::canyon`]): the shape of each one's
-//! land, how the camera sees it, and its colors in Canyon.
+//! The scenes the Valleys visualizer flies through (see [`crate::valleys`]): the shape of each one's
+//! land, how the camera sees it, and its colors in Valleys.
 //!
 //! The PS3's Canyon has 57 presets, each with its own camera, land and colors, so this has as many
 //! scenes. Only the number and the idea are borrowed: every scene here is made up, and none of
@@ -7,12 +7,12 @@
 
 use gpui::Hsla;
 
-use crate::canyon::{lerp, smoothstep};
 use crate::lava_lamp::mix;
 use crate::lines::unit;
+use crate::valleys::{lerp, smoothstep};
 
 /// How long each scene lasts, and how long the change to the next takes (world units along the
-/// flight). At `FLIGHT_SPEED` (in canyon.rs) that is a minute and 15 seconds; loud music makes it shorter.
+/// flight). At `FLIGHT_SPEED` (in valleys.rs) that is a minute and 15 seconds; loud music makes it shorter.
 pub const SCENE_STRETCH: f32 = 450.0;
 pub const CHANGE_STRETCH: f32 = 110.0;
 
@@ -121,7 +121,7 @@ impl Land {
 	}
 }
 
-/// One stop on the journey: its land, and its colors in Canyon.
+/// One stop on the journey: its land, and its colors in Valleys.
 pub struct Scene {
 	pub land: Land,
 	pub colors: Palette,

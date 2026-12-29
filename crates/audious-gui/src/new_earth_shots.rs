@@ -9,11 +9,11 @@
 //! gives exactly that light. So the stars, the planets and the Moon behind it are the real ones for
 //! that moment.
 
-use crate::canyon::smoothstep;
 use crate::earth_globe::{Aim, Vector, cross, dot, longitude_of, normalised, plus, scaled};
 use crate::earth_maps::on_globe;
 use crate::earth_shots::compass;
 use crate::earth_sky::sun_direction;
+use crate::valleys::smoothstep;
 
 /// How long the picture takes to go to black, and to come back, round a change of shot (seconds).
 const FADE: f32 = 2.2;

@@ -53,10 +53,10 @@
 use std::f32::consts::TAU;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::canyon::smoothstep;
 use crate::lava_lamp::mix;
 use crate::silk::{Cloth, LINES_CLOTH, RIBBON_CLOTHS, Strings, paint_cloth, unit_long};
 use crate::state::Transport;
+use crate::valleys::smoothstep;
 
 use gpui::{
 	Bounds, BoxShadow, ContentMask, Corners, Hsla, Pixels, Window, fill, hsla, linear_color_stop,

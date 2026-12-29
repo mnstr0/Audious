@@ -1,10 +1,10 @@
-//! The shots of the New Canyons visualizer (see [`crate::new_canyons`]): where the camera is, which
+//! The shots of the Canyons visualizer (see [`crate::canyons`]): where the camera is, which
 //! way it looks, how the land moves, and the colors. The flight glides from one to the next.
 //!
 //! The PS3's presets look down, up, sideways and back, some of them fast and some hardly moving, in
 //! darkness and in bright haze. These cover the same range, and every number is our own.
 
-use crate::canyon::{lerp, smoothstep};
+use crate::valleys::{lerp, smoothstep};
 
 /// A color as red, green and blue, each from 0 to 1.
 pub type Rgb = [f32; 3];

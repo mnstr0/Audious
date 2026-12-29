@@ -28,7 +28,6 @@ use std::sync::OnceLock;
 
 use gpui::{Hsla, hsla};
 
-use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
 use crate::earth_eclipse::{MoonShadow, covered_by_earth, moon_at, moon_shadow};
 use crate::earth_globe::{
@@ -38,6 +37,7 @@ use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sky::Sky;
 use crate::earth_sky::{flash_place, sun_flash, sun_shows};
 use crate::lava_lamp::mix;
+use crate::valleys::smoothstep;
 
 /// The haze over the globe: how solid it gets at the very edge, and how thick the air is.
 const HAZE: f32 = 0.45;

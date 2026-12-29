@@ -14,11 +14,11 @@
 use std::f32::consts::TAU;
 use std::thread;
 
-use crate::canyon::smoothstep;
 use crate::earth_globe::{Vector, dot, plus, scaled};
 use crate::earth_maps::{Ground, cloudy_noise, on_globe, quick_angle};
 use crate::earth_shots::compass;
 use crate::lines::unit;
+use crate::valleys::smoothstep;
 
 /// How many squares the map is across and down: about a twelfth of a degree each.
 const COLUMNS: usize = 4096;

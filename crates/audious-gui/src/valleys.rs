@@ -1,6 +1,6 @@
-//! The Canyon visualizer: a flight over a dreamlike land that the music builds. A glowing line of
+//! The Valleys visualizer: a flight over a dreamlike land that the music builds. A glowing line of
 //! light is the edge where it does so. The land rolls by in *scenes*:
-//! a canyon at dusk, then dozens more canyons and valleys (see [`crate::canyon_scenes`]).
+//! a canyon at dusk, then dozens more canyons and valleys (see [`crate::valleys_scenes`]).
 //!
 //! The idea comes from the PS3's Canyon music visualizer. Its scene files describe land made
 //! strip by strip ahead of the camera and colored by its height, a glowing line across it, fog,
@@ -32,7 +32,7 @@
 //! - *The line of light* is a spectrum analyser, drawn as one line along the crest of the growing
 //!   land. The left half of the picture shows the left channel and the right half the right one,
 //!   each with its bass at the picture's edge and its treble in the middle (see
-//!   [`CanyonScene::move_line`]). It is [`LINE_AHEAD`] in front of the camera, near the end of the
+//!   [`ValleysScene::move_line`]). It is [`LINE_AHEAD`] in front of the camera, near the end of the
 //!   land, so it moves against the sky. The ridges it leaves behind still glow, and cool as they
 //!   roll nearer.
 //! - *The land*: beyond the line it is quiet, with only its own walls and low hills, because its
@@ -41,23 +41,23 @@
 //!   moves, and the land is a record of the last few seconds of it. Where the line has sunk behind a
 //!   ridge it just made, its light rests on that ridge (see [`resting_light`]).
 //! - *Pulses*: each bass beat sends a wave of light from the line down the land towards the
-//!   camera (see [`CanyonScene::pulse`]).
+//!   camera (see [`ValleysScene::pulse`]).
 //!
 //! Louder music also flies faster.
 //!
-//! **Scenes.** Each scene has its own land and camera (see [`Land`]) and, in Canyon, its own
+//! **Scenes.** Each scene has its own land and camera (see [`Land`]) and, in Valleys, its own
 //! colors. They are fixed to places along the flight (see [`Tour`]), so the next scene is seen
-//! coming at the far end and rolls in smoothly. Theme Canyon keeps the theme's colors through
-//! every scene, and Dynamic Canyon the playing track's cover colors (see [`CanyonColors`]).
+//! coming at the far end and rolls in smoothly. Theme Valleys keeps the theme's colors through
+//! every scene, and Dynamic Valleys the playing track's cover colors (see [`ValleysColors`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::canyon_scenes::{Land, Leg, Palette, Tour};
 use crate::lava_lamp::mix;
 use crate::lines::{eased, followed, unit};
 use crate::spectrum::{Spectrum, level_at};
 use crate::state::Transport;
+use crate::valleys_scenes::{Land, Leg, Palette, Tour};
 
 use gpui::{
 	Bounds, BoxShadow, ContentMask, Corners, Hsla, Path, PathBuilder, Pixels, Point, Window, fill,
@@ -135,7 +135,7 @@ const LEDGES: f32 = 0.8;
 /// screen take about this long, so the line jumps just as the beat is heard.
 pub const PICTURE_LEAD: Duration = Duration::from_millis(40);
 /// How many frequency bands of the music the pulses follow, bass first.
-pub const CANYON_BANDS: usize = 12;
+pub const VALLEYS_BANDS: usize = 12;
 /// How far a band has to rise above its own recent average (decibels) to reach full height. A
 /// band at its average stands at half height, one this far below it lies flat.
 const CONTRAST_DB: f32 = 9.0;
@@ -255,15 +255,15 @@ const SUN_UP: f32 = 0.1;
 const SUN_SIZE: f32 = 2.6;
 const SUN_ALPHA: f32 = 0.55;
 
-/// The colors Canyon is drawn in.
+/// The colors Valleys is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CanyonColors {
-	/// Canyon's own colors, different in every scene (see [`crate::canyon_scenes`]).
+pub enum ValleysColors {
+	/// Valleys' own colors, different in every scene (see [`crate::valleys_scenes`]).
 	Classic,
-	/// Theme Canyon: the theme's band color for the sky and the low ground, its accent color for
+	/// Theme Valleys: the theme's band color for the sky and the low ground, its accent color for
 	/// the peaks and the light.
 	Theme { band: Hsla, accent: Hsla },
-	/// Dynamic Canyon: colors from the playing track's cover. `background` is the sky and the
+	/// Dynamic Valleys: colors from the playing track's cover. `background` is the sky and the
 	/// low ground, `line` the line of light, and `light` (a third cover color, if it has one)
 	/// the peaks and the horizon.
 	Dynamic {
@@ -273,12 +273,12 @@ pub enum CanyonColors {
 	},
 }
 
-impl CanyonColors {
+impl ValleysColors {
 	/// The colors on this `leg` of the journey.
 	fn palette(self, leg: Leg) -> Palette {
 		match self {
-			CanyonColors::Classic => leg.colors(),
-			CanyonColors::Theme { band, accent } => Palette {
+			ValleysColors::Classic => leg.colors(),
+			ValleysColors::Theme { band, accent } => Palette {
 				sky: band,
 				horizon: mix(band, accent, 0.32),
 				low: band,
@@ -289,7 +289,7 @@ impl CanyonColors {
 				line: accent,
 				sun: accent,
 			},
-			CanyonColors::Dynamic {
+			ValleysColors::Dynamic {
 				background,
 				line,
 				light,
@@ -311,7 +311,7 @@ impl CanyonColors {
 	}
 }
 
-/// What the music was like at one moment (see [`CanyonScene::ago`]).
+/// What the music was like at one moment (see [`ValleysScene::ago`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Note {
 	/// How loud it was, smoothed, from 0 to 1.
@@ -322,7 +322,7 @@ struct Note {
 
 /// Where the flight is.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CanyonScene {
+pub struct ValleysScene {
 	/// The order it visits the scenes in.
 	tour: Tour,
 	/// How far the camera has flown (world units). It only grows while the scene moves, so
@@ -351,8 +351,8 @@ pub struct CanyonScene {
 	since_note: f32,
 }
 
-/// How loud each of the [`CANYON_BANDS`] frequency bands is, bass first.
-type Bands = [f32; CANYON_BANDS];
+/// How loud each of the [`VALLEYS_BANDS`] frequency bands is, bass first.
+type Bands = [f32; VALLEYS_BANDS];
 
 /// How tall the line of light stands in each of its bands (0 to 1), from the left edge of the picture
 /// to the right.
@@ -361,20 +361,20 @@ type Levels = [f32; 2 * LINE_BANDS];
 /// The land where there is no music.
 const QUIET: Levels = [0.0; 2 * LINE_BANDS];
 
-impl Default for CanyonScene {
+impl Default for ValleysScene {
 	fn default() -> Self {
 		let silence = Note {
 			energy: 0.0,
-			bands: [0.0; CANYON_BANDS],
+			bands: [0.0; VALLEYS_BANDS],
 		};
 		let mut line = Spectrum::default();
 		line.set_bar_count(2 * LINE_BANDS);
-		CanyonScene {
+		ValleysScene {
 			tour: Tour::new(0),
 			distance: 0.0,
 			speed: 0.0,
 			energy: 0.0,
-			bands: [0.0; CANYON_BANDS],
+			bands: [0.0; VALLEYS_BANDS],
 			line,
 			averages: None,
 			born_lines: [QUIET; BORN],
@@ -385,12 +385,12 @@ impl Default for CanyonScene {
 	}
 }
 
-impl CanyonScene {
+impl ValleysScene {
 	/// A flight about to start on tour number `number` (see [`Tour`]).
 	pub fn on_tour(number: u32) -> Self {
-		CanyonScene {
+		ValleysScene {
 			tour: Tour::new(number),
-			..CanyonScene::default()
+			..ValleysScene::default()
 		}
 	}
 
@@ -508,7 +508,7 @@ impl CanyonScene {
 	/// count as silent) by `elapsed`, and each band's recent average along with it.
 	fn follow_bands(&mut self, band_db: &[f32], elapsed: Duration) {
 		let db = |band: usize| band_db.get(band).copied().unwrap_or(f32::NEG_INFINITY);
-		let heard = (0..CANYON_BANDS).any(|band| db(band) > PRESENCE_DB.0);
+		let heard = (0..VALLEYS_BANDS).any(|band| db(band) > PRESENCE_DB.0);
 		// The averages start from the first music heard, and only move while there is music,
 		// so a pause between songs doesn't make the next song look loud.
 		if heard {
@@ -518,7 +518,7 @@ impl CanyonScene {
 				*average += (db(band) - *average) * catch_up;
 			}
 		}
-		for band in 0..CANYON_BANDS {
+		for band in 0..VALLEYS_BANDS {
 			let average = self.averages.map_or(db(band), |averages| averages[band]);
 			let target = band_height(db(band), average);
 			let current = self.bands[band];
@@ -560,7 +560,7 @@ fn row_at(z: f32) -> i64 {
 	(z / ROW_SPACING).floor() as i64
 }
 
-/// Where row number `row`'s music is kept in [`CanyonScene::born_lines`]. Rows [`BORN`]
+/// Where row number `row`'s music is kept in [`ValleysScene::born_lines`]. Rows [`BORN`]
 /// apart share a place, but by then the older one is long behind the camera.
 fn born_slot(row: i64) -> usize {
 	row.rem_euclid(BORN as i64) as usize
@@ -1036,7 +1036,7 @@ impl Row {
 }
 
 /// Every row to draw, nearest first, with extra ones in between close to the camera.
-fn rows_in_view(scene: &CanyonScene, camera: &Camera, cache: &mut GroundCache) -> Vec<Row> {
+fn rows_in_view(scene: &ValleysScene, camera: &Camera, cache: &mut GroundCache) -> Vec<Row> {
 	let spacing = cache.spacing();
 	let nearest = row_at(camera.z + NEAR_CLIP) + 1;
 	let mut rows = Vec::new();
@@ -1087,7 +1087,7 @@ fn rows_in_view(scene: &CanyonScene, camera: &Camera, cache: &mut GroundCache) -
 /// Points `columns` of row number `row`, lifted by the music: in the shape the line had as it passed,
 /// which never changes again.
 fn land_in_row(
-	scene: &CanyonScene,
+	scene: &ValleysScene,
 	cache: &mut GroundCache,
 	row: i64,
 	columns: (i64, i64),
@@ -1108,7 +1108,7 @@ fn land_in_row(
 
 /// The row under the line of light: the land there, lifted by the line's spectrum. A row the line has
 /// just passed over has the same shape (see [`land_in_row`]).
-fn growing_edge(scene: &CanyonScene, camera: &Camera, spacing: f32) -> Row {
+fn growing_edge(scene: &ValleysScene, camera: &Camera, spacing: f32) -> Row {
 	let z = camera.z + LINE_AHEAD;
 	let land = scene.tour.leg(z).land();
 	let spacing = spacing * LINE_DETAIL;
@@ -1127,10 +1127,10 @@ fn growing_edge(scene: &CanyonScene, camera: &Camera, spacing: f32) -> Row {
 /// Paint `scene` into `bounds` in `colors`: the sky, then the ground farthest row first, with the
 /// line of light slotted in where it stands. `cache` keeps the ground's heights from frame to
 /// frame (see [`GroundCache`]).
-pub fn paint_canyon(
+pub fn paint_valleys(
 	bounds: Bounds<Pixels>,
-	scene: CanyonScene,
-	colors: CanyonColors,
+	scene: ValleysScene,
+	colors: ValleysColors,
 	cache: &mut GroundCache,
 	window: &mut Window,
 ) {
@@ -1229,9 +1229,9 @@ fn paint_sun(camera: &Camera, color: Hsla, window: &mut Window) {
 fn paint_row(
 	row: &Row,
 	nearer: Option<&Row>,
-	scene: &CanyonScene,
+	scene: &ValleysScene,
 	camera: &Camera,
-	colors: CanyonColors,
+	colors: ValleysColors,
 	horizon: Hsla,
 	window: &mut Window,
 ) {
@@ -1531,7 +1531,7 @@ fn ribbon(top: &[Spot], foot: &[Spot]) -> Option<Path> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::canyon_scenes::{CHANGE_STRETCH, SCENE_STRETCH, SCENES};
+	use crate::valleys_scenes::{CHANGE_STRETCH, SCENE_STRETCH, SCENES};
 	use gpui::hsla;
 
 	/// A band `width` by `height` pixels at the window's corner.
@@ -1549,13 +1549,13 @@ mod tests {
 
 	/// Every band at `db` decibels.
 	fn steady(db: f32) -> Vec<f32> {
-		vec![db; CANYON_BANDS]
+		vec![db; VALLEYS_BANDS]
 	}
 
 	/// Move `scene` and its line on by `elapsed`, with the music at `level` and its bands at
 	/// `band_db`. The line's bands are all as loud as the highest of those, but its bass as the lowest.
-	fn play(scene: &mut CanyonScene, elapsed: Duration, level: f32, band_db: &[f32]) {
-		let mut line = vec![band_db[CANYON_BANDS - 1]; LINE_BANDS];
+	fn play(scene: &mut ValleysScene, elapsed: Duration, level: f32, band_db: &[f32]) {
+		let mut line = vec![band_db[VALLEYS_BANDS - 1]; LINE_BANDS];
 		line[..BASS_BANDS].fill(band_db[0]);
 		scene.move_line(elapsed, Transport::Playing, &line, &line);
 		scene.advance(elapsed, Transport::Playing, level, band_db);
@@ -1563,8 +1563,8 @@ mod tests {
 
 	/// A scene that has played loud, steady music for `seconds`, then `after` more with its bass
 	/// at `bass_db`.
-	fn played(seconds: f32, bass_db: f32, after: f32) -> CanyonScene {
-		let mut scene = CanyonScene::default();
+	fn played(seconds: f32, bass_db: f32, after: f32) -> ValleysScene {
+		let mut scene = ValleysScene::default();
 		let frame = Duration::from_millis(10);
 		for _ in 0..(seconds * 100.0) as usize {
 			play(&mut scene, frame, 1.0, &steady(-20.0));
@@ -1591,7 +1591,7 @@ mod tests {
 
 	#[test]
 	fn playing_flies_forward_and_pausing_freezes() {
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		assert!(scene.advance(Duration::from_millis(100), Transport::Playing, 0.5, &[]));
 		let flown = scene.distance;
 		assert!(flown > 0.0);
@@ -1601,7 +1601,7 @@ mod tests {
 
 	#[test]
 	fn stopping_drifts_to_a_halt_then_stops_animating() {
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		for _ in 0..60 {
 			scene.advance(Duration::from_millis(50), Transport::Playing, 1.0, &[]);
 		}
@@ -1617,8 +1617,8 @@ mod tests {
 
 	#[test]
 	fn louder_music_flies_faster() {
-		let mut quiet = CanyonScene::default();
-		let mut loud = CanyonScene::default();
+		let mut quiet = ValleysScene::default();
+		let mut loud = ValleysScene::default();
 		for _ in 0..100 {
 			quiet.advance(Duration::from_millis(50), Transport::Playing, 0.0, &[]);
 			loud.advance(Duration::from_millis(50), Transport::Playing, 1.0, &[]);
@@ -1639,7 +1639,7 @@ mod tests {
 	fn a_beat_stands_out_as_much_in_a_quiet_song_as_in_a_loud_one() {
 		// Ten seconds of a steady song, then a kick drum: the bass jumps 8 dB for 0.1 s.
 		let kick = |song_db: f32| {
-			let mut scene = CanyonScene::default();
+			let mut scene = ValleysScene::default();
 			for _ in 0..200 {
 				scene.advance(
 					Duration::from_millis(50),
@@ -1654,7 +1654,7 @@ mod tests {
 			for _ in 0..2 {
 				scene.advance(Duration::from_millis(50), Transport::Playing, 0.5, &kicked);
 			}
-			(before, scene.bands[0], scene.bands[CANYON_BANDS - 1])
+			(before, scene.bands[0], scene.bands[VALLEYS_BANDS - 1])
 		};
 		let (quiet_before, quiet_kick, quiet_treble) = kick(-45.0);
 		let (loud_before, loud_kick, loud_treble) = kick(-12.0);
@@ -1672,7 +1672,7 @@ mod tests {
 
 	#[test]
 	fn the_land_settles_after_a_stop() {
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		for _ in 0..40 {
 			scene.advance(
 				Duration::from_millis(50),
@@ -1691,7 +1691,7 @@ mod tests {
 
 	#[test]
 	fn a_long_jump_only_remembers_the_newest_rows() {
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		scene.advance(Duration::from_secs(1), Transport::Playing, 1.0, &[]);
 		// Far more rows than can be remembered pass at once; nothing panics, and the newest
 		// row and note have the music of that moment.
@@ -1785,7 +1785,7 @@ mod tests {
 			let wave = |hz: f32| (t * hz * std::f32::consts::TAU).sin();
 			0.7 * (-since / 0.08).exp() * wave(60.0) + 0.02 * wave(75.0) + 0.02 * wave(900.0)
 		};
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		let mut heights = Vec::new();
 		for frame in 0..600 {
 			let now = frame as f32 * FRAME;
@@ -1868,7 +1868,7 @@ mod tests {
 		for (number, scene) in SCENES.iter().enumerate() {
 			let land = scene.land;
 			for (across, least) in [(0.0, 0.95), (0.3, 0.95), (0.6, 0.9)] {
-				let mut scene = CanyonScene::default();
+				let mut scene = ValleysScene::default();
 				let (mut line, mut music) = (Vec::new(), Vec::new());
 				for frame in 0..1800 {
 					let time = frame as f32 / 60.0;
@@ -1903,12 +1903,12 @@ mod tests {
 		} else {
 			(silent, loud)
 		};
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		for _ in 0..200 {
 			scene.move_line(Duration::from_millis(10), Transport::Playing, &left, &right);
 		}
 		let camera = Camera::new(scene.distance, scene.tour, self::band(800.0, 400.0));
-		let quiet = growing_edge(&CanyonScene::default(), &camera, COLUMN_SPACING);
+		let quiet = growing_edge(&ValleysScene::default(), &camera, COLUMN_SPACING);
 		let line = growing_edge(&scene, &camera, COLUMN_SPACING);
 		(0..=10)
 			.map(|tenth| tenth as f32 * 80.0)
@@ -1932,7 +1932,7 @@ mod tests {
 
 	#[test]
 	fn the_line_freezes_while_paused_and_sinks_after_a_stop() {
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		let frame = Duration::from_millis(10);
 		let loud = vec![-10.0; LINE_BANDS];
 		for _ in 0..100 {
@@ -1949,14 +1949,14 @@ mod tests {
 
 	/// A scene that has played two seconds of music where only the line's bands `peaks` are loud,
 	/// counted from the left edge of the picture.
-	fn scene_with_peaks(peaks: &[usize]) -> CanyonScene {
+	fn scene_with_peaks(peaks: &[usize]) -> ValleysScene {
 		let mut db = vec![-90.0; 2 * LINE_BANDS];
 		for &band in peaks {
 			db[band] = -10.0;
 		}
 		let (left, right) = db.split_at(LINE_BANDS);
 		let right: Vec<f32> = right.iter().rev().copied().collect();
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		for _ in 0..200 {
 			let frame = Duration::from_millis(10);
 			scene.move_line(frame, Transport::Playing, left, &right);
@@ -1968,7 +1968,7 @@ mod tests {
 	/// How far above the quiet land `scene`'s row number `row` stands (world units), at each place in
 	/// `across` (world units), in a band with these `bounds`.
 	fn lift_of_row(
-		scene: &CanyonScene,
+		scene: &ValleysScene,
 		row: i64,
 		across: &[f32],
 		bounds: Bounds<Pixels>,
@@ -2011,7 +2011,7 @@ mod tests {
 			let shape: Vec<f32> = across.iter().map(|&x| line.lift(x)).collect();
 			// It is as high as the line, all along it. Then the music stops at once and the line
 			// drops, but the land keeps its shape, right away and all the way to the camera.
-			scene.line = CanyonScene::default().line;
+			scene.line = ValleysScene::default().line;
 			for flown in [0.0, 0.01, 0.5, 3.0, 10.0, 30.0] {
 				let mut later = scene;
 				later.distance += flown;
@@ -2032,14 +2032,14 @@ mod tests {
 	fn the_light_rests_on_the_ridge_a_sinking_peak_leaves_behind() {
 		let bounds = band(1600.0, 900.0);
 		let mut scene = scene_with_peaks(&[6, 24, 45]);
-		let rows_of = |scene: &CanyonScene| {
+		let rows_of = |scene: &ValleysScene| {
 			let camera = Camera::new(scene.distance, scene.tour, bounds);
 			let mut cache = GroundCache::default();
 			cache.start_frame(row_at(camera.z + NEAR_CLIP) + 1, bounds);
 			rows_in_view(scene, &camera, &mut cache)
 		};
 		// The music stops at once: the line drops, and the ridges it made stand in front of it.
-		scene.line = CanyonScene::default().line;
+		scene.line = ValleysScene::default().line;
 		let rows = rows_of(&scene);
 		let light = resting_light(&rows);
 		let line = rows.iter().find(|row| row.crest == Crest::Line);
@@ -2068,7 +2068,7 @@ mod tests {
 	fn the_line_stands_against_the_sky() {
 		// In half a minute of music, no land beyond the line rises noticeably above it.
 		let bounds = band(1190.0, 747.0);
-		let mut scene = CanyonScene::default();
+		let mut scene = ValleysScene::default();
 		let mut cache = GroundCache::default();
 		let (mut behind, mut places) = (0, 0);
 		for _ in 0..60 {
@@ -2163,8 +2163,8 @@ mod tests {
 	}
 
 	#[test]
-	fn canyon_opens_at_dusk_with_a_blue_sky_a_sunset_and_blue_mist() {
-		let dusk = CanyonColors::Classic.palette(Tour::new(0).leg(0.0));
+	fn valleys_opens_at_dusk_with_a_blue_sky_a_sunset_and_blue_mist() {
+		let dusk = ValleysColors::Classic.palette(Tour::new(0).leg(0.0));
 		let hue = |color: Hsla| color.h * 360.0;
 		assert!((200.0..=260.0).contains(&hue(dusk.sky)));
 		assert!((10.0..=40.0).contains(&hue(dusk.horizon)));
@@ -2176,8 +2176,8 @@ mod tests {
 		let band = hsla(220.0 / 360.0, 0.2, 0.1, 1.0);
 		let accent = hsla(40.0 / 360.0, 0.9, 0.6, 1.0);
 		for colors in [
-			CanyonColors::Theme { band, accent },
-			CanyonColors::Dynamic {
+			ValleysColors::Theme { band, accent },
+			ValleysColors::Dynamic {
 				background: band,
 				line: accent,
 				light: None,
@@ -2452,7 +2452,7 @@ mod tests {
 	#[test]
 	fn pulses_run_at_the_same_pace_at_any_frame_rate() {
 		let run = |frames: u32| {
-			let mut scene = CanyonScene::default();
+			let mut scene = ValleysScene::default();
 			for _ in 0..frames {
 				let frame = Duration::from_secs(1) / frames;
 				scene.advance(frame, Transport::Playing, 1.0, &steady(-20.0));
