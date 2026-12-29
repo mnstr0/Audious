@@ -113,9 +113,8 @@ use crate::valleys::{
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
 /// The length of one frame while another window has the focus: 30 frames per second.
 const FRAME_30: Duration = Duration::from_nanos(33_333_333);
-/// The timer fires this much early. A frame can only appear on a monitor refresh, so a timer that
-/// fires just after a refresh would push the frame to the one after it and the rate would sag.
-/// Firing early lets the frame land on the refresh closest to 16.7 ms.
+/// A frame may come this much early. It can only appear on a monitor refresh, and those don't come
+/// exactly on time, so without this one a hair early would be passed over and the rate would sag.
 const FRAME_EARLY: Duration = Duration::from_millis(4);
 
 /// How long a frame should last, or `None` to follow the monitor. `slow_down` is true when the
@@ -131,11 +130,10 @@ fn frame_length(limit_60: bool, slow_down: bool) -> Option<Duration> {
 	}
 }
 
-/// Whether a frame that kept the window busy for `work` has used up all the time the timer would
-/// wait for a frame of this `length`. Waiting for a timer as well would then miss the monitor's
-/// next refresh, which made heavy pictures stutter at about half the speed they could reach.
-fn leaves_no_wait(work: Duration, length: Duration) -> bool {
-	work >= length - FRAME_EARLY
+/// Whether it is time for the next frame at a monitor refresh that comes `since` the last one was
+/// started, where frames should last `length`.
+fn frame_is_due(since: Duration, length: Duration) -> bool {
+	since + FRAME_EARLY >= length
 }
 
 /// The Blur Scope colors: the waveform in the color picked in Settings, on the black the
@@ -372,12 +370,12 @@ pub struct VisualizerPanel {
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
 	last_frame: Instant,
-	/// How long the last frame kept the window busy, while the speed is limited (see
-	/// [`leaves_no_wait`]).
-	frame_work: Duration,
-	/// The pending timer that draws the next frame while the speed is limited. Replacing it
-	/// cancels the old one, so only one is ever waiting.
-	next_frame: Option<Task<()>>,
+	/// Whether the next frame is already being waited for while the speed is limited (see
+	/// [`VisualizerPanel::wait_for_frame`]).
+	awaiting_frame: bool,
+	/// For Blur Scope: the pending timer that draws its next tick (a `Task` is a background job
+	/// that stops if it is dropped).
+	next_tick: Option<Task<()>>,
 }
 
 impl VisualizerPanel {
@@ -429,46 +427,50 @@ impl VisualizerPanel {
 			new_earth_weather: None,
 			last_preset: None,
 			last_frame: Instant::now(),
-			frame_work: Duration::ZERO,
-			next_frame: None,
+			awaiting_frame: false,
+			next_tick: None,
 		}
 	}
 
 	/// Ask for another frame. Normally that is the monitor's next refresh; with the 60 FPS
-	/// limit on, or in the background (unless turned off in Settings), a timer waits out the
-	/// rest of the frame first (a `Task` is a background job that stops if it is dropped). If the
-	/// frames are so slow that nothing is left to wait for, it is the next refresh after all. A
-	/// full-screen window keeps its speed without the focus: it may be playing on a second
-	/// monitor. GPUI redraws the window when it gains or loses the focus, so the speed changes
-	/// at once.
+	/// limit on, or in the background (unless turned off in Settings), it is the first refresh by
+	/// which the frame has lasted long enough. A full-screen window keeps its speed without the
+	/// focus: it may be playing on a second monitor. GPUI redraws the window when it gains or loses
+	/// the focus, so the speed changes at once.
 	fn request_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		// Blur Scope isn't showing any more.
+		self.next_tick = None;
 		let settings = &self.state.read(cx).settings;
 		let background = !window.is_window_active() && !window.is_fullscreen();
 		let slow_down = background && settings.visualizer_slow_unfocused;
-		let Some(length) = frame_length(settings.visualizer_60fps, slow_down) else {
-			self.next_frame = None;
-			window.request_animation_frame();
-			return;
-		};
-		let slow = leaves_no_wait(self.frame_work, length);
-		if slow {
-			window.request_animation_frame();
-		}
-		self.next_frame = Some(cx.spawn(async move |this, cx| {
-			// This starts once the window is done with the frame, so it can tell how long it took.
-			let measured = this.update(cx, |this, _| {
-				this.frame_work = this.last_frame.elapsed();
-				this.frame_work
-			});
-			let Ok(work) = measured else {
-				return; // the window has closed
-			};
-			if !slow {
-				let wait = (length - FRAME_EARLY).saturating_sub(work);
-				cx.background_executor().timer(wait).await;
-				this.update(cx, |_, cx| cx.notify()).ok();
+		match frame_length(settings.visualizer_60fps, slow_down) {
+			None => window.request_animation_frame(),
+			// The window may be drawn for other reasons meanwhile; one wait is enough.
+			Some(length) if !self.awaiting_frame => {
+				self.awaiting_frame = true;
+				Self::wait_for_frame(length, window, cx);
 			}
-		}));
+			Some(_) => {}
+		}
+	}
+
+	/// Look at each of the monitor's refreshes whether the next frame is due, and draw it then. (A
+	/// timer would go off somewhere between two refreshes, and a frame that takes a while to draw
+	/// would then often miss the next one, which looks like stuttering.)
+	fn wait_for_frame(length: Duration, window: &Window, cx: &Context<Self>) {
+		// Weak: waiting for a frame doesn't keep a closed visualizer alive.
+		let this = cx.entity().downgrade();
+		window.on_next_frame(move |window, cx| {
+			this.update(cx, |this, cx| {
+				if frame_is_due(this.last_frame.elapsed(), length) {
+					this.awaiting_frame = false;
+					cx.notify();
+				} else {
+					Self::wait_for_frame(length, window, cx);
+				}
+			})
+			.ok(); // this only fails once the visualizer is gone
+		});
 	}
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
@@ -609,10 +611,10 @@ impl VisualizerPanel {
 			}
 			wave.into()
 		};
-		self.next_frame = None;
+		self.next_tick = None;
 		if self.blur_scope.advance(now, transport, take_wave) {
 			let wait = self.blur_scope.until_next_tick(now);
-			self.next_frame = Some(cx.spawn(async move |this, cx| {
+			self.next_tick = Some(cx.spawn(async move |this, cx| {
 				cx.background_executor().timer(wait).await;
 				this.update(cx, |_, cx| cx.notify()).ok();
 			}));
@@ -1441,12 +1443,21 @@ mod tests {
 	}
 
 	#[test]
-	fn only_slow_frames_skip_the_wait() {
-		let ms = Duration::from_millis;
-		assert!(!leaves_no_wait(ms(5), FRAME_60));
-		assert!(leaves_no_wait(ms(18), FRAME_60));
-		assert!(!leaves_no_wait(ms(18), FRAME_30));
-		assert!(leaves_no_wait(ms(30), FRAME_30));
+	fn a_limited_frame_comes_at_the_refresh_closest_to_its_length() {
+		// Which refresh of a monitor the next frame comes at.
+		let refresh = |hertz: f64, length: Duration| {
+			(1..)
+				.find(|&n| frame_is_due(Duration::from_secs_f64(f64::from(n) / hertz), length))
+				.expect("a frame is due sooner or later")
+		};
+		assert_eq!(refresh(60.0, FRAME_60), 1);
+		assert_eq!(refresh(59.94, FRAME_60), 1);
+		assert_eq!(refresh(100.0, FRAME_60), 2);
+		assert_eq!(refresh(120.0, FRAME_60), 2);
+		assert_eq!(refresh(60.0, FRAME_30), 2);
+		assert_eq!(refresh(120.0, FRAME_30), 4);
+		// A frame that took too long isn't held up any further.
+		assert!(frame_is_due(Duration::from_millis(25), FRAME_60));
 	}
 
 	#[test]

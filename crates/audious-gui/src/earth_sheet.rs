@@ -400,7 +400,7 @@ impl Band {
 }
 
 /// The most threads a sheet is worked out on.
-const MOST_THREADS: usize = 4;
+const MOST_THREADS: usize = 8;
 /// How many bands of a sheet each thread works out.
 const BANDS_EACH: usize = 4;
 

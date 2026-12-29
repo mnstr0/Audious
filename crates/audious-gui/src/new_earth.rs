@@ -191,15 +191,16 @@ struct Frame {
 	scale: f32,
 }
 
-/// The sheets being shown, and those that follow, which are worked out in the background meanwhile so
-/// that no frame has to wait for them.
+/// The sheets being shown, and those that follow, which are worked out in the background meanwhile. No
+/// frame of a picture that is already moving waits for them: if they are late, the last ones stay a
+/// moment longer.
 #[derive(Default)]
 pub struct NewEarthSheets {
 	shown: Sheets,
 	/// What the shown sheets are for. Their stretch of time starts at its scene's time.
 	seen: Option<Frame>,
-	/// The thread working out the next ones.
-	next: Option<JoinHandle<Sheets>>,
+	/// What the next ones are for, and the thread working them out.
+	next: Option<(Frame, JoinHandle<Sheets>)>,
 	/// Those shown last, whose memory the next ones are written into.
 	spare: Sheets,
 }
@@ -260,18 +261,16 @@ impl NewEarthSheets {
 			Some(seen) if seen.follows(now) => (now.scene.time - seen.scene.time).max(0.0),
 			_ => f32::INFINITY,
 		};
-		if age >= STRETCH {
-			let mut starts = now;
-			let shown = match (self.seen, self.next.take()) {
-				(Some(seen), Some(next)) if age < 2.0 * STRETCH => {
-					// It carries on exactly where the last stretch ended.
-					starts.scene = seen.scene.later(STRETCH);
-					next.join().expect("working out the sheets never fails")
-				}
-				// Nothing is ready for this picture yet.
-				_ => work_out(std::mem::take(&mut self.shown), now, weather),
-			};
-			self.spare = std::mem::replace(&mut self.shown, shown);
+		if age == f32::INFINITY {
+			// Nothing for this picture yet, so this once the frame has to wait.
+			self.shown = work_out(std::mem::take(&mut self.shown), now, weather);
+			self.seen = Some(now);
+			self.next = None;
+		} else if age >= STRETCH
+			&& let Some((starts, next)) = self.next.take_if(|(_, next)| next.is_finished())
+		{
+			let next = next.join().expect("working out the sheets never fails");
+			self.spare = std::mem::replace(&mut self.shown, next);
 			self.seen = Some(starts);
 		}
 		let Some(seen) = self.seen else {
@@ -280,15 +279,16 @@ impl NewEarthSheets {
 		// Not before the picture has moved on: while the window is being resized every frame is a new
 		// picture, and the next stretch would never be used.
 		if now.scene.time > seen.scene.time && self.next.is_none() {
-			let after = Frame {
-				scene: seen.scene.later(STRETCH),
-				..seen
-			};
+			// It carries on exactly where this stretch ends. If that is already over, it starts from
+			// now instead: working out what has gone by would leave every later one late as well.
+			let mut after = seen;
+			after.scene.time = (seen.scene.time + STRETCH).max(now.scene.time);
 			// The thread may outlive this frame, so it gets a share in the weather. Cloning an `Arc`
 			// only counts one more owner; the map isn't copied.
 			let weather = Arc::clone(weather);
 			let spare = std::mem::take(&mut self.spare);
-			self.next = Some(thread::spawn(move || work_out(spare, after, &weather)));
+			let work = move || work_out(spare, after, &weather);
+			self.next = Some((after, thread::spawn(work)));
 		}
 		((now.scene.time - seen.scene.time) / STRETCH).clamp(0.0, 1.0)
 	}
@@ -587,6 +587,36 @@ mod tests {
 		}
 	}
 
+	/// Wait until the next sheets are worked out.
+	fn wait_for_next(sheets: &NewEarthSheets) {
+		let (_, next) = sheets.next.as_ref().expect("the next are on their way");
+		while !next.is_finished() {
+			thread::yield_now();
+		}
+	}
+
+	#[test]
+	fn a_late_frame_does_not_wait_and_the_next_sheets_catch_up() {
+		let mut sheets = NewEarthSheets::default();
+		let weather = weather();
+		let start = frame(10.0, 0, 160.0, 90.0);
+		let at = |seconds: f32| Frame {
+			scene: start.scene.later(seconds),
+			..start
+		};
+		sheets.refresh(start, &weather);
+		// So late that three stretches have gone by: it shows what there is, and has the sheets for
+		// its own time worked out in the background.
+		let late = at(3.0 * STRETCH);
+		assert_eq!(sheets.refresh(late, &weather), 1.0);
+		assert_eq!(sheets.seen, Some(start));
+		wait_for_next(&sheets);
+		// The next frame picks them up.
+		let share = sheets.refresh(at(3.25 * STRETCH), &weather);
+		assert!((share - 0.25).abs() < 1e-3, "{share}");
+		assert_eq!(sheets.seen, Some(late));
+	}
+
 	#[test]
 	fn sheets_carry_on_from_one_stretch_to_the_next() {
 		let mut sheets = NewEarthSheets::default();
@@ -600,6 +630,7 @@ mod tests {
 		assert!(sheets.next.is_none(), "nothing has moved yet");
 		let share = sheets.refresh(at(0.5 * STRETCH), &weather);
 		assert!((share - 0.5).abs() < 1e-3 && sheets.next.is_some());
+		wait_for_next(&sheets);
 		let share = sheets.refresh(at(1.25 * STRETCH), &weather);
 		assert!((share - 0.25).abs() < 1e-3);
 	}

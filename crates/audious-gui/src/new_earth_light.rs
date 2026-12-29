@@ -55,7 +55,7 @@ const SCATTERED_AGAIN: f32 = 1.2;
 const REDDENS: f32 = 0.35;
 /// How quickly the air thins out with height (Earth radii). The real air's is a third of this, too
 /// thin to see from here. On a small globe it is at least this many of the sheet's smallest squares.
-const AIR_HEIGHT: f32 = 0.0038;
+pub const AIR_HEIGHT: f32 = 0.0038;
 const AIR_SQUARES: f32 = 0.8;
 /// How many heights up the air is still drawn.
 const AIR_ENDS: f32 = 9.0;
@@ -297,7 +297,7 @@ impl<'a> Light<'a> {
 			let crossed = 2.0 * air_crossed(0.0, self.air_height) * thin;
 			let height = dot(normalised(place), self.sun);
 			let to_sun = air_crossed(height, self.air_height) * thin;
-			let (added, clear) = self.air(crossed, to_sun, toward_sun);
+			let (added, clear) = air_light(crossed, to_sun, scattered_our_way(toward_sun));
 			// The light it adds comes in through the ozone and out again. What lies behind the
 			// globe's edge shines through the layer twice.
 			let left = ozone_left((clearance - 1.0) / self.air_height);
@@ -326,7 +326,7 @@ impl<'a> Light<'a> {
 		// once more.
 		let crossed = air_crossed(steep, self.air_height) * (1.0 + (-steep * 22.0).exp());
 		let to_sun = air_crossed(height, self.air_height);
-		let (air, clear) = self.air(crossed, to_sun, toward_sun);
+		let (air, clear) = air_light(crossed, to_sun, scattered_our_way(toward_sun));
 		let view_ozone = ozone_crossed(steep, self.air_height);
 		let sun_ozone = ozone_crossed(height, self.air_height);
 		let air = filtered(air, through_ozone(sun_ozone + view_ozone));
@@ -405,30 +405,6 @@ impl<'a> Light<'a> {
 			hides: 0.0,
 			added,
 		}
-	}
-
-	/// The light added by air, where a line of sight crosses `crossed` of it (1 is all the air
-	/// straight up) and sunlight has crossed `to_sun` to get there, and how much gets through it.
-	/// `toward_sun` is how directly we look towards the sun (1 to -1).
-	///
-	/// Its heart is the exact answer for light scattered once in a flat layer of air.
-	fn air(&self, crossed: f32, to_sun: f32, toward_sun: f32) -> (Rgb, Rgb) {
-		let molecules = 0.75 * (1.0 + toward_sun * toward_sun);
-		let g = HAZE_FORWARD;
-		let forward = (1.0 + g * g - 2.0 * g * toward_sun).max(1e-3);
-		let haze = ((1.0 - g * g) / (forward * forward.sqrt())).min(14.0);
-		let share = crossed / (crossed + to_sun).max(1e-6);
-		let mut added = [0.0; 3];
-		let mut clear = [0.0; 3];
-		for k in 0..3 {
-			let scatters = SCATTERED[k] + HAZE;
-			let pattern = (SCATTERED[k] * molecules + HAZE * haze) / scatters;
-			let lit = 1.0 - (-scatters * (crossed + to_sun)).exp();
-			let lit = lit * (-scatters * REDDENS * to_sun).exp();
-			added[k] = 0.25 * SCATTERED_AGAIN * pattern * share * lit;
-			clear[k] = (-scatters * crossed).exp();
-		}
-		(added, clear)
 	}
 
 	/// `place` on the ground, as a place on the map of the clouds, which have drifted over it.
@@ -527,12 +503,43 @@ fn average_along(
 	sum / EDGE_LOOKS as f32
 }
 
+/// How much of the light the air's molecules and its haze scatter goes our way, looking `toward_sun`
+/// (how directly, 1 to -1): molecules a little more forwards and back, haze mostly forwards.
+pub fn scattered_our_way(toward_sun: f32) -> (f32, f32) {
+	let molecules = 0.75 * (1.0 + toward_sun * toward_sun);
+	let g = HAZE_FORWARD;
+	let forward = (1.0 + g * g - 2.0 * g * toward_sun).max(1e-3);
+	let haze = ((1.0 - g * g) / (forward * forward.sqrt())).min(14.0);
+	(molecules, haze)
+}
+
+/// The light added by air, where a line of sight crosses `crossed` of it (1 is all the air
+/// straight up) and sunlight has crossed `to_sun` to get there, and how much gets through it.
+/// `molecules` and `haze` are how much of what they scatter comes towards us (see
+/// [`scattered_our_way`]).
+///
+/// Its heart is the exact answer for light scattered once in a flat layer of air.
+pub fn air_light(crossed: f32, to_sun: f32, (molecules, haze): (f32, f32)) -> (Rgb, Rgb) {
+	let share = crossed / (crossed + to_sun).max(1e-6);
+	let mut added = [0.0; 3];
+	let mut clear = [0.0; 3];
+	for k in 0..3 {
+		let scatters = SCATTERED[k] + HAZE;
+		let pattern = (SCATTERED[k] * molecules + HAZE * haze) / scatters;
+		let lit = 1.0 - (-scatters * (crossed + to_sun)).exp();
+		let lit = lit * (-scatters * REDDENS * to_sun).exp();
+		added[k] = 0.25 * SCATTERED_AGAIN * pattern * share * lit;
+		clear[k] = (-scatters * crossed).exp();
+	}
+	(added, clear)
+}
+
 /// How much air light crosses coming from a place where it stands `height` above the ground (the
 /// sine of the angle; below 0 it comes from under the horizon), counted in how much there is
 /// straight up. `air_height` is how quickly the air thins out.
 ///
 /// This is a well-known short stand-in for the *Chapman function*.
-fn air_crossed(height: f32, air_height: f32) -> f32 {
+pub fn air_crossed(height: f32, air_height: f32) -> f32 {
 	let along = (std::f32::consts::FRAC_PI_2 / air_height).sqrt();
 	let above = |height: f32| along / ((along - 1.0) * height + 1.0);
 	if height >= 0.0 {
@@ -548,7 +555,7 @@ fn air_crossed(height: f32, air_height: f32) -> f32 {
 /// [`air_crossed`]. The layer is high up, so even level light crosses it at a slant, and less of it
 /// than of the air below. Light from under the horizon skims the ground on its way, so it crosses as
 /// much as level light.
-fn ozone_crossed(height: f32, air_height: f32) -> f32 {
+pub fn ozone_crossed(height: f32, air_height: f32) -> f32 {
 	let height = height.max(0.0);
 	let layer = 1.0 + OZONE_HEIGHT * air_height;
 	1.0 / (1.0 - (1.0 - height * height) / (layer * layer)).sqrt()
@@ -556,17 +563,17 @@ fn ozone_crossed(height: f32, air_height: f32) -> f32 {
 
 /// How much of the ozone layer is still above a place `up` over the ground (in [`AIR_HEIGHT`]s): 1
 /// is all of it.
-fn ozone_left(up: f32) -> f32 {
+pub fn ozone_left(up: f32) -> f32 {
 	smoothstep(OZONE_ENDS.1, OZONE_ENDS.0, up)
 }
 
 /// What is left of light once it has crossed `crossed` of the ozone layer.
-fn through_ozone(crossed: f32) -> Rgb {
+pub fn through_ozone(crossed: f32) -> Rgb {
 	SWALLOWED.map(|swallows| (-swallows * crossed).exp())
 }
 
 /// `light` once a share `through` of each of its colors has got through.
-fn filtered(light: Rgb, through: Rgb) -> Rgb {
+pub fn filtered(light: Rgb, through: Rgb) -> Rgb {
 	std::array::from_fn(|k| light[k] * through[k])
 }
 

@@ -12,8 +12,8 @@
 //! 2. **The land**: its climate's soft colors ([`crate::earth_maps`]), then sharp shapes for the
 //!    mountains, dry land and ice sheets (see [`paint_land_layers`]), and over them the snow and
 //!    the ice's own look ([`crate::earth_ice`]).
-//! 3. **The sea** over it, cut out sharply along the real coastlines, with its shallows and
-//!    deeps (see [`paint_sea`]).
+//! 3. **The sea** over it, cut out sharply along the real coastlines, with its shallows (see
+//!    [`paint_sea`]).
 //! 4. **A fine grain** on the dark ground, which keeps its soft shades from turning into patches
 //!    ([`crate::earth_grain`]).
 //! 5. **The light** ([`crate::earth_light`]): one see-through sheet holding day and night, the
@@ -46,7 +46,7 @@ use crate::earth_land::{
 	ABYSS, DEEP_SEA, DEEPER_SEA, DEEPEST_SEA, DRY_GRASSLAND, DUNES, HIGH_MOUNTAINS, HIGHLANDS,
 	HILLS, ICE, LAND, NEAR_DESERT, SAND, SHELF, WATER,
 };
-use crate::earth_light::{Light, SUNSET, sunrise_color};
+use crate::earth_light::{Light, air_over_edge};
 use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_maps::{Maps, Rgb, in_layer, inside};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
@@ -61,6 +61,7 @@ use crate::earth_sky::{
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
 use crate::lines::eased;
+use crate::new_earth_light::AIR_HEIGHT;
 use crate::state::Transport;
 use crate::valleys::smoothstep;
 
@@ -128,8 +129,8 @@ const THREAD_SHADES: usize = 10;
 /// [`EarthColors::star`]).
 const STAR_TINT: f32 = 0.45;
 
-/// How much darker than the sea each of its depths is, from the deep ocean floor to the deepest
-/// basins, in small steps so the edges between them stay soft.
+/// How much darker than the sea each of its depths is in the theme's and cover's colors, from the
+/// deep ocean floor to the deepest basins, in small steps so the edges between them stay soft.
 const DEEP_SEA_SHADES: [f32; 4] = [0.10, 0.19, 0.28, 0.38];
 /// How long before they are shown new clouds are asked for (seconds of scene time), so they are
 /// ready in good time, even on a slow computer or in a debug build.
@@ -182,13 +183,21 @@ const RIM_BANDS: [(f32, f32, f32); 5] = [
 ];
 /// The fine, clear line right on the edge: how far it reaches either way, and how visible it is.
 const RIM_LINE: (f32, f32) = (0.0014, 0.6);
+/// How high up the air is that is looked at, besides the air by the ground, to see where the rim's
+/// look changes (in [`AIR_HEIGHT`]s).
+const RIM_HIGH: f32 = 2.0;
+/// The air shown right on the edge (in [`AIR_HEIGHT`]s up; the very lowest is almost white), and how
+/// much quicker than in the real air its colors change above that.
+const RIM_AIR: (f32, f32) = (1.0, 1.6);
+/// The air shown just inside the edge, in front of the ground (the same).
+const RIM_AIR_INSIDE: f32 = 0.5;
 /// How many pieces the strip that tidies the globe's edge is made of (see [`tidy_edge`]).
 const EDGE_PIECES: usize = 288;
 /// How far from the Moon's edge the strip that tidies the globe's edge stays (pixels, see
 /// [`tidy_edge`]).
 const MOON_ROOM: f32 = 26.0;
 /// How much pieces next to each other may differ, and the most each is cut into for that.
-const RIM_STEP: f32 = 0.03;
+const RIM_STEP: f32 = 0.04;
 const RIM_MOST_CUTS: usize = 12;
 
 /// The colors Earth is drawn in.
@@ -258,10 +267,11 @@ impl EarthColors {
 		}
 	}
 
-	/// The open sea.
+	/// The open sea. Its own color is nearly black, as clear water gives back only a few hundredths
+	/// of the blue light that falls on it, and hardly any red.
 	fn sea(self) -> Hsla {
 		match self {
-			EarthColors::Natural => hsla(212.0 / 360.0, 0.62, 0.2, 1.0),
+			EarthColors::Natural => hsla(220.0 / 360.0, 0.69, 0.1125, 1.0),
 			EarthColors::Theme { band, accent } => mix(mix(band, accent, 0.25), BLACK, 0.45),
 			EarthColors::Dynamic {
 				background,
@@ -274,7 +284,7 @@ impl EarthColors {
 	/// The shallow seas over the continental shelves.
 	fn shelf(self) -> Hsla {
 		match self {
-			EarthColors::Natural => hsla(199.0 / 360.0, 0.56, 0.28, 1.0),
+			EarthColors::Natural => hsla(207.0 / 360.0, 0.62, 0.15, 1.0),
 			_ => mix(self.sea(), self.air(), 0.15),
 		}
 	}
@@ -366,15 +376,6 @@ impl EarthColors {
 			EarthColors::Natural => hsla(205.0 / 360.0, 0.85, 0.62, 1.0),
 			EarthColors::Theme { accent, .. } => accent,
 			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
-		}
-	}
-
-	/// The air where the Earth's edge crosses from day into night.
-	pub fn sunset(self) -> Hsla {
-		match self {
-			EarthColors::Natural => hsla(24.0 / 360.0, 0.95, 0.6, 1.0),
-			EarthColors::Theme { band, accent } => mix(accent, band, 0.35),
-			EarthColors::Dynamic { line, .. } => line,
 		}
 	}
 
@@ -517,12 +518,14 @@ struct Sheets {
 }
 
 /// The sheets being shown, and those for the stretch of time after it, which are worked out in
-/// the background while the first are shown, so that no frame has to wait for them.
+/// the background while the first are shown. No frame of a picture that is already moving waits
+/// for them: if they are late, the last ones stay a moment longer.
 #[derive(Default)]
 pub struct EarthSheets {
 	shown: Sheets,
-	/// The thread working out the next ones, whose result is picked up when they are needed.
-	next: Option<JoinHandle<Sheets>>,
+	/// What the next ones are for, and the thread working them out, whose result is picked up when
+	/// they are needed.
+	next: Option<(Seen, JoinHandle<Sheets>)>,
 	/// Those shown last, whose memory the next ones are written into.
 	spare: Sheets,
 	/// What the sheets are for. Its scene time is the start of the stretch being shown.
@@ -669,7 +672,14 @@ pub fn paint_earth(
 		sky,
 		colors,
 	};
-	refresh(bounds, scene, sky, colors, maps, sheets, window);
+	let now = Seen {
+		scene,
+		bounds,
+		scale: window.scale_factor(),
+		colors,
+		weather: maps.map(|maps| maps.weather()),
+	};
+	refresh(now, sky, maps, sheets);
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		if scene.faces_covered_sun() {
 			paint_covered_sun(picture, sheets, window);
@@ -713,7 +723,16 @@ fn paint_globe(
 		sky,
 		colors,
 	} = picture;
-	let light = light_at(scene, camera, bounds, sky, colors, maps.map(Arc::as_ref));
+	let scale = window.scale_factor();
+	let light = light_at(
+		scene,
+		camera,
+		bounds,
+		scale,
+		sky,
+		colors,
+		maps.map(Arc::as_ref),
+	);
 	let share = sheets.share(scene);
 	let exposure = light.exposure();
 	paint_stars(bounds, camera, sky.stars, exposure.max(1.0), colors, window);
@@ -755,11 +774,13 @@ struct Picture {
 	colors: EarthColors,
 }
 
-/// The light on `scene` as `camera` sees it, for a picture filling `bounds`.
+/// The light on `scene` as `camera` sees it, for a picture filling `bounds` on a screen with `scale`
+/// screen pixels to each of ours.
 fn light_at(
 	scene: EarthScene,
 	camera: Camera,
 	bounds: Bounds<Pixels>,
+	scale: f32,
 	sky: Sky,
 	colors: EarthColors,
 	maps: Option<&Maps>,
@@ -769,65 +790,50 @@ fn light_at(
 	let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
 	light.eclipse(sky);
 	light.expose(left, top, bounds.right().into(), bounds.bottom().into());
-	light.look_every(finest_square(bounds));
+	light.look_every(finest_square(bounds, scale));
 	light
 }
 
-/// How wide the light's smallest squares are (pixels) for a picture filling `bounds`.
-fn finest_square(bounds: Bounds<Pixels>) -> f32 {
+/// How wide the light's smallest squares are (pixels) for a picture filling `bounds`, on a screen
+/// with `scale` screen pixels to each of ours. They are whole screen pixels wide, rounded up: rounded
+/// down, there would be far more of them than [`FINEST_SQUARES`].
+fn finest_square(bounds: Bounds<Pixels>, scale: f32) -> f32 {
 	let area = f32::from(bounds.size.width) * f32::from(bounds.size.height);
-	(area / FINEST_SQUARES).sqrt().max(FINEST)
+	let finest = (area / FINEST_SQUARES).sqrt().max(FINEST);
+	(finest * scale).ceil() / scale
 }
 
-/// Get the `sheets` ready for a frame showing `scene`: move on to the next stretch of time once
-/// the last is over, and have the one after it worked out in the background.
-fn refresh(
-	bounds: Bounds<Pixels>,
-	scene: EarthScene,
-	sky: Sky,
-	colors: EarthColors,
-	maps: Option<&Arc<Maps>>,
-	sheets: &mut EarthSheets,
-	window: &Window,
-) {
-	let now = Seen {
-		scene,
-		bounds,
-		scale: window.scale_factor(),
-		colors,
-		weather: maps.map(|maps| maps.weather()),
-	};
+/// Get the `sheets` ready for a frame showing `now` under `sky`: move on to the next stretch of
+/// time once the last is over, and have the one after it worked out in the background.
+fn refresh(now: Seen, sky: Sky, maps: Option<&Arc<Maps>>, sheets: &mut EarthSheets) {
 	let age = sheets.age(now);
-	if age >= STRETCH {
-		let next = sheets.next.take();
-		let mut starts = now;
-		let shown = match (sheets.seen, next) {
-			(Some(seen), Some(next)) if age < 2.0 * STRETCH => {
-				// It carries on exactly where the last stretch ended.
-				starts.scene.time = seen.scene.time + STRETCH;
-				next.join().expect("working out the sheets never fails")
-			}
-			// Nothing for this picture yet.
-			_ => {
-				let old = std::mem::take(&mut sheets.shown);
-				work_out(old, now, sky, maps.map(Arc::as_ref))
-			}
-		};
-		sheets.spare = std::mem::replace(&mut sheets.shown, shown);
+	if age == f32::INFINITY {
+		// Nothing for this picture yet, so this once the frame has to wait.
+		let old = std::mem::take(&mut sheets.shown);
+		sheets.shown = work_out(old, now, sky, maps.map(Arc::as_ref));
+		sheets.seen = Some(now);
+		sheets.next = None;
+	} else if age >= STRETCH
+		&& let Some((starts, next)) = sheets.next.take_if(|(_, next)| next.is_finished())
+	{
+		let next = next.join().expect("working out the sheets never fails");
+		sheets.spare = std::mem::replace(&mut sheets.shown, next);
 		sheets.seen = Some(starts);
 	}
 	// Not before the picture has moved on: while the window is being resized, every frame is a
 	// new picture and the next stretch would never be used.
-	if let Some(mut after) = sheets.seen.filter(|seen| scene.time > seen.scene.time)
+	if let Some(mut after) = sheets.seen.filter(|seen| now.scene.time > seen.scene.time)
 		&& sheets.next.is_none()
 	{
-		after.scene.time += STRETCH;
+		// It carries on exactly where this stretch ends. If that is already over, it starts from
+		// now instead: working out what has gone by would leave every later one late as well.
+		after.scene.time = (after.scene.time + STRETCH).max(now.scene.time);
 		// The thread may outlive this frame, so it gets the maps for itself. Cloning an `Arc`
 		// only counts one more owner; the maps aren't copied.
 		let maps = maps.cloned();
 		let spare = std::mem::take(&mut sheets.spare);
 		let work = move || work_out(spare, after, sky, maps.as_deref());
-		sheets.next = Some(thread::spawn(work));
+		sheets.next = Some((after, thread::spawn(work)));
 	}
 }
 
@@ -852,7 +858,7 @@ fn work_out(mut sheets: Sheets, seen: Seen, sky: Sky, maps: Option<&Maps>) -> Sh
 		let (aim, _) = scene.aim(sky);
 		(scene, Camera::new(aim, left, top, width, height))
 	});
-	let finest = finest_square(bounds);
+	let finest = finest_square(bounds, scale);
 	if scene.faces_covered_sun() {
 		// There is no ground or ice to show, only the corona and the sun's glare.
 		let coronas = cameras.map(|(_, camera)| Corona::new(camera, sky, colors));
@@ -866,7 +872,8 @@ fn work_out(mut sheets: Sheets, seen: Seen, sky: Sky, maps: Option<&Maps>) -> Sh
 			.work_out(bounds, finest, scale, LIGHT_TOLERANCE, inks);
 		return sheets;
 	}
-	let lights = cameras.map(|(scene, camera)| light_at(scene, camera, bounds, sky, colors, maps));
+	let lights =
+		cameras.map(|(scene, camera)| light_at(scene, camera, bounds, scale, sky, colors, maps));
 	let lights = lights.each_ref();
 	let inks = Inks::over_time(lights.map(|light| {
 		move |x: f32, y: f32| -> Ink {
@@ -1079,13 +1086,13 @@ fn tidy_edge(light: &Light, sky: Sky, colors: EarthColors, window: &mut Window) 
 }
 
 /// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for that
-/// stretch of the edge: blue by day, orange where the edge crosses from day into night, fading
-/// out on the night side, and glowing white where the sun is just coming up. Along the edge each
-/// piece has one color, so where the color changes quickly the pieces are cut finer (see
-/// [`rim_angles`]), or the steps between them would show.
+/// stretch of the edge (see [`air_over_edge`]). Each band has the color of the air at its own height, so
+/// a sunrise is orange next to the ground and blue above. Along the edge each piece has one color,
+/// so where the color changes quickly the pieces are cut finer (see [`rim_angles`]), or the steps
+/// between them would show.
 fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let camera = light.camera();
-	let (air, sunset) = (colors.air(), colors.sunset());
+	let hot = mix(colors.sun_glow(), WHITE, 0.8);
 	// The least each band reaches, as a share of the globe's radius: a hairline.
 	let pixel = 1.0 / camera.ground_scale(limb_at(camera, 0.0));
 	let hairline = 0.6 * pixel;
@@ -1094,29 +1101,33 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		let (x, y) = project(camera, scaled(limb_at(camera, angle), reach));
 		point(px(x), px(y))
 	};
+	// The air `up` over the edge at `angle` (as for [`air_over_edge`]).
+	let air = |angle: f32, up: f32| {
+		let place = limb_at(camera, angle);
+		let direction = normalised(plus(place, scaled(camera.round_at, -1.0)));
+		air_over_edge(up, dot(place, sun), dot(direction, sun))
+	};
+	// How the piece at `angle` looks, by the ground and higher up, to see where it changes.
+	let look = |angle: f32| {
+		let ([r, _, b], lit) = air(angle, 0.0);
+		let ([high_r, _, high_b], high_lit) = air(angle, RIM_HIGH);
+		[r * lit, b * lit, high_r * high_lit, high_b * high_lit]
+	};
 	// Each piece shares its corners exactly with the pieces next to it, so they neither overlap
 	// nor leave gaps, which would show as beads.
-	let look = |angle: f32| {
-		let place = limb_at(camera, angle);
-		let (sunset_share, lit) = rim_look(dot(place, sun));
-		let sunrise = light.sunrise(normalised(place));
-		// The rim is drawn over the light's sheet, so it has to whiten in the sun's glare itself.
-		let (x, y) = project(camera, place);
-		[
-			sunset_share,
-			lit.max(sunrise),
-			sunrise.max(light.glare(x, y)),
-		]
-	};
 	for pair in rim_angles(look).windows(2) {
 		let (start, end) = (pair[0], pair[1]);
 		let middle = (start + end) / 2.0;
-		let [sunset_share, shown, sunrise] = look(middle);
-		if shown <= 0.0 {
-			continue;
-		}
-		let color = mix(air, sunset, sunset_share);
-		let color = mix(color, sunrise_color(colors, sunrise), sunrise);
+		// The rim is drawn over the light's sheet, so it has to whiten in the sun's glare itself.
+		let (x, y) = project(camera, limb_at(camera, middle));
+		let glare = light.glare(x, y);
+		// `None` where it is too dark to see, as all along the night side.
+		let color = |up: f32, alpha: f32| {
+			let (color, lit) = air(middle, up);
+			let [r, g, b] = colors.lit(color);
+			let color = Hsla::from(gpui::Rgba { r, g, b, a: 1.0 });
+			(alpha * lit > 0.002).then(|| mix(color, hot, glare).opacity(alpha * lit))
+		};
 		// The part of the rim from one reach to another.
 		let strip = |from: f32, to: f32| {
 			let corners = [
@@ -1134,13 +1145,20 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 			let (next_in, next_out) = RIM_BANDS
 				.get(band + 1)
 				.map_or((RIM_LINE.0, RIM_LINE.0), |next| (next.0, next.1));
-			let full = color.opacity(alpha * shown);
 			// How far this end of the band is from the edge, and where it is at full strength:
 			// at least a pixel further on, so that it is soft on a small globe as well.
 			for (far, near) in [(-inwards, -next_in), (outwards, next_out)] {
 				let far = far.signum() * far.abs().max(hairline);
 				let near = far - far.signum() * (far - near).abs().max(pixel);
-				if let Some((path, bounds)) = strip(1.0, 1.0 + far) {
+				// The band's color is that of the air where it is strongest.
+				let up = if near < 0.0 {
+					RIM_AIR_INSIDE
+				} else {
+					air_above(near)
+				};
+				if let Some(full) = color(up, alpha)
+					&& let Some((path, bounds)) = strip(1.0, 1.0 + far)
+				{
 					// Straight across the edge, which isn't quite towards the globe's middle: seen
 					// off to one side, the globe's outline is a little oval.
 					let along = at(end, 1.0) - at(start, 1.0);
@@ -1153,8 +1171,10 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		}
 		let (reach, alpha) = RIM_LINE;
 		let reach = reach.max(hairline);
-		if let Some((path, _)) = strip(1.0 - reach, 1.0 + reach) {
-			window.paint_path(path, color.opacity(alpha * shown));
+		if let Some(full) = color(air_above(0.0), alpha)
+			&& let Some((path, _)) = strip(1.0 - reach, 1.0 + reach)
+		{
+			window.paint_path(path, full);
 		}
 	}
 }
@@ -1223,23 +1243,18 @@ fn gradient_between(
 	(angle, [share(start), share(end)])
 }
 
-/// How the rim looks where the sun is `facing` its air (the sine of the sun's angle above the
-/// horizon): how far its color has turned from the day's blue to the sunset's orange (0 to 1),
-/// and how lit it is (0 dark to 1 fully lit).
-fn rim_look(facing: f32) -> (f32, f32) {
-	let sunset_share = (-((facing - SUNSET) / 0.18).powi(2)).exp();
-	(
-		sunset_share,
-		smoothstep(SUNSET - 0.2, SUNSET + 0.15, facing),
-	)
+/// Which air the rim shows `reach` above the globe's edge (Earth radii): how high up it is, in
+/// [`AIR_HEIGHT`]s. The rim is drawn slimmer than the air, so its colors are closer together.
+fn air_above(reach: f32) -> f32 {
+	RIM_AIR.0 + RIM_AIR.1 * reach / AIR_HEIGHT
 }
 
 /// Where the rim's pieces start and end, as angles round the edge from 0 to a full turn: the
 /// edge is cut into [`RIM_PIECES`], and each of those again where the rim's look changes, so
 /// that pieces next to each other differ by about [`RIM_STEP`] at most.
-fn rim_angles(look: impl Fn(f32) -> [f32; 3]) -> Vec<f32> {
+fn rim_angles(look: impl Fn(f32) -> [f32; 4]) -> Vec<f32> {
 	let change =
-		|a: [f32; 3], b: [f32; 3]| (0..3).fold(0.0, |most: f32, k| most.max((a[k] - b[k]).abs()));
+		|a: [f32; 4], b: [f32; 4]| (0..4).fold(0.0, |most: f32, k| most.max((a[k] - b[k]).abs()));
 	let mut angles = vec![0.0];
 	for piece in 0..RIM_PIECES {
 		let start = TAU * piece as f32 / RIM_PIECES as f32;
@@ -1271,7 +1286,10 @@ pub fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector>
 }
 
 /// Paint the sea over whatever isn't land, along the real coastlines: the shallows first, then
-/// the open sea further out, darker over the deep ocean floor, and the inland seas.
+/// the open sea further out, and the inland seas.
+///
+/// The theme's and cover's colors also show how deep it is, as a map does. The natural ones don't:
+/// daylight fades out within about 200 metres of water, so from space no ocean floor shows.
 fn paint_sea(camera: Camera, colors: EarthColors, window: &mut Window) {
 	let map = globe_map();
 	let mut paint = |shapes: &[Vec<Point<Pixels>>], color: Hsla| {
@@ -1287,8 +1305,10 @@ fn paint_sea(camera: Camera, colors: EarthColors, window: &mut Window) {
 	};
 	paint(&all_but(&map.land), colors.shelf());
 	paint(&all_but(&map.shelf), colors.sea());
-	for (level, depth) in map.sea_depths.iter().enumerate() {
-		paint(&layer_shapes(camera, depth), colors.deep_sea(level));
+	if colors != EarthColors::Natural {
+		for (level, depth) in map.sea_depths.iter().enumerate() {
+			paint(&layer_shapes(camera, depth), colors.deep_sea(level));
+		}
 	}
 	paint(&layer_shapes(camera, &map.water), colors.sea());
 }
@@ -1851,6 +1871,54 @@ mod tests {
 	}
 
 	#[test]
+	fn a_late_frame_does_not_wait_and_the_next_sheets_catch_up() {
+		let mut now = Seen {
+			scene: EarthScene::after(None, 1, 0.0),
+			bounds: picture(64.0, 48.0),
+			scale: 1.0,
+			colors: EarthColors::Natural,
+			weather: None,
+		};
+		let sky = now.scene.sky();
+		let mut sheets = EarthSheets::default();
+		refresh(now, sky, None, &mut sheets);
+		let first = now.scene.time;
+		assert_eq!(sheets.seen.map(|seen| seen.scene.time), Some(first));
+		// A frame so late that three stretches have gone by. It shows what there is, and has the
+		// sheets for its own time worked out in the background.
+		now.scene.time += 3.0 * STRETCH;
+		refresh(now, sky, None, &mut sheets);
+		assert_eq!(sheets.seen.map(|seen| seen.scene.time), Some(first));
+		assert_eq!(sheets.share(now.scene), 1.0);
+		let (starts, next) = sheets.next.as_ref().expect("the next are on their way");
+		assert_eq!(starts.scene.time, now.scene.time);
+		while !next.is_finished() {
+			thread::yield_now();
+		}
+		// The next frame picks them up.
+		let late = now.scene.time;
+		now.scene.time += 0.25 * STRETCH;
+		refresh(now, sky, None, &mut sheets);
+		assert_eq!(sheets.seen.map(|seen| seen.scene.time), Some(late));
+	}
+
+	#[test]
+	fn the_lights_squares_are_whole_screen_pixels_and_not_too_many() {
+		for scale in [1.0, 1.2, 1.45, 2.0] {
+			for (width, height) in [(588.0, 721.0), (1200.0, 996.0), (2649.0, 1490.0)] {
+				let finest = finest_square(picture(width, height), scale);
+				let pixels = finest * scale;
+				assert!(
+					(pixels - pixels.round()).abs() < 1e-3,
+					"{pixels} at {scale}"
+				);
+				let squares = width * height / (finest * finest);
+				assert!(squares <= 1.001 * FINEST_SQUARES, "{squares} at {scale}");
+			}
+		}
+	}
+
+	#[test]
 	fn a_place_is_moved_along_until_it_is_straight_across() {
 		let place = |x: f32, y: f32| point(px(x), px(y));
 		let moved = straight_across(place(1.0, 1.0), place(4.0, 6.0), place(10.0, 0.0));
@@ -1890,26 +1958,23 @@ mod tests {
 	}
 
 	#[test]
-	fn the_rim_is_blue_by_day_orange_at_sunset_and_dark_at_night() {
-		assert_eq!(rim_look(-0.5).1, 0.0);
-		let ((day, lit), (sunset, _)) = (rim_look(0.8), rim_look(SUNSET));
-		assert!(day < 0.01 && lit == 1.0);
-		assert!(sunset > 0.99);
-		// The pieces go once round, in steps too small to see.
+	fn the_rim_goes_once_round_in_steps_too_small_to_see() {
 		let camera = camera_at(0.0);
 		let sun = surface(1.5, 0.0);
-		let angles = rim_angles(|angle| {
-			let (sunset_share, lit) = rim_look(dot(limb_at(camera, angle), sun));
-			[sunset_share, lit, 0.0]
-		});
+		let look = |angle: f32| {
+			let ([r, _, b], lit) = air_over_edge(0.0, dot(limb_at(camera, angle), sun), 0.0);
+			[r * lit, b * lit, 0.0, 0.0]
+		};
+		let angles = rim_angles(look);
 		assert!(angles[0] == 0.0 && (angles[angles.len() - 1] - TAU).abs() < 1e-3);
-		let look = |pair: &[f32]| rim_look(dot(limb_at(camera, (pair[0] + pair[1]) / 2.0), sun));
-		let looks: Vec<(f32, f32)> = angles.windows(2).map(look).collect();
+		let looks: Vec<[f32; 4]> = angles
+			.windows(2)
+			.map(|pair| look((pair[0] + pair[1]) / 2.0))
+			.collect();
 		for pair in looks.windows(2) {
-			let step = (pair[0].0 - pair[1].0)
-				.abs()
-				.max((pair[0].1 - pair[1].1).abs());
-			assert!(step < 2.5 * RIM_STEP, "{step}");
+			for (a, b) in pair[0].iter().zip(pair[1]) {
+				assert!((a - b).abs() < 2.5 * RIM_STEP, "{a} then {b}");
+			}
 		}
 	}
 
