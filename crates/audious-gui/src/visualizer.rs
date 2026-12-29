@@ -131,6 +131,13 @@ fn frame_length(limit_60: bool, slow_down: bool) -> Option<Duration> {
 	}
 }
 
+/// Whether a frame that kept the window busy for `work` has used up all the time the timer would
+/// wait for a frame of this `length`. Waiting for a timer as well would then miss the monitor's
+/// next refresh, which made heavy pictures stutter at about half the speed they could reach.
+fn leaves_no_wait(work: Duration, length: Duration) -> bool {
+	work >= length - FRAME_EARLY
+}
+
 /// The Blur Scope colors: the waveform in the color picked in Settings, on the black the
 /// band is painted with for this preset (see `render`).
 fn chosen_scope_colors(settings: &Settings) -> ScopeColors {
@@ -365,6 +372,9 @@ pub struct VisualizerPanel {
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
 	last_frame: Instant,
+	/// How long the last frame kept the window busy, while the speed is limited (see
+	/// [`leaves_no_wait`]).
+	frame_work: Duration,
 	/// The pending timer that draws the next frame while the speed is limited. Replacing it
 	/// cancels the old one, so only one is ever waiting.
 	next_frame: Option<Task<()>>,
@@ -419,13 +429,15 @@ impl VisualizerPanel {
 			new_earth_weather: None,
 			last_preset: None,
 			last_frame: Instant::now(),
+			frame_work: Duration::ZERO,
 			next_frame: None,
 		}
 	}
 
 	/// Ask for another frame. Normally that is the monitor's next refresh; with the 60 FPS
 	/// limit on, or in the background (unless turned off in Settings), a timer waits out the
-	/// rest of the frame first (a `Task` is a background job that stops if it is dropped). A
+	/// rest of the frame first (a `Task` is a background job that stops if it is dropped). If the
+	/// frames are so slow that nothing is left to wait for, it is the next refresh after all. A
 	/// full-screen window keeps its speed without the focus: it may be playing on a second
 	/// monitor. GPUI redraws the window when it gains or loses the focus, so the speed changes
 	/// at once.
@@ -438,10 +450,24 @@ impl VisualizerPanel {
 			window.request_animation_frame();
 			return;
 		};
-		let wait = (length - FRAME_EARLY).saturating_sub(self.last_frame.elapsed());
+		let slow = leaves_no_wait(self.frame_work, length);
+		if slow {
+			window.request_animation_frame();
+		}
 		self.next_frame = Some(cx.spawn(async move |this, cx| {
-			cx.background_executor().timer(wait).await;
-			this.update(cx, |_, cx| cx.notify()).ok();
+			// This starts once the window is done with the frame, so it can tell how long it took.
+			let measured = this.update(cx, |this, _| {
+				this.frame_work = this.last_frame.elapsed();
+				this.frame_work
+			});
+			let Ok(work) = measured else {
+				return; // the window has closed
+			};
+			if !slow {
+				let wait = (length - FRAME_EARLY).saturating_sub(work);
+				cx.background_executor().timer(wait).await;
+				this.update(cx, |_, cx| cx.notify()).ok();
+			}
 		}));
 	}
 
@@ -1412,6 +1438,15 @@ mod tests {
 		assert!(!arrives_at_earth(Some(DynamicEarth), ThemeEarth));
 		assert!(!arrives_at_earth(Some(Earth), BlurScope));
 		assert!(!arrives_at_earth(None, BlurScope));
+	}
+
+	#[test]
+	fn only_slow_frames_skip_the_wait() {
+		let ms = Duration::from_millis;
+		assert!(!leaves_no_wait(ms(5), FRAME_60));
+		assert!(leaves_no_wait(ms(18), FRAME_60));
+		assert!(!leaves_no_wait(ms(18), FRAME_30));
+		assert!(leaves_no_wait(ms(30), FRAME_30));
 	}
 
 	#[test]

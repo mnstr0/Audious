@@ -82,7 +82,7 @@ const TOWN_FAINTEST: f32 = 0.16;
 const TOWN_MIN_SIZE: f32 = 1.2;
 
 /// The towns are drawn in this many steps of opacity, each step one shape for the GPU.
-const TOWN_SHADES: usize = 32;
+const TOWN_SHADES: usize = 16;
 
 /// Towns at least this bright (0 to 1, see [`TOWNS`]), the hearts of the big cities, also get
 /// a soft glow this wide (degrees).
@@ -104,7 +104,21 @@ const THREAD_WIDTH: f32 = 0.07;
 
 const THREAD_MIN_WIDTH: f32 = 0.9;
 
-/// The opacity of a thread along the faintest way, and along a fully lit one.
+/// Light at least this bright (0 to 1, see [`TOWNS`]) is drawn soft, with a glow round it. Most
+/// towns are fainter, and look the same without one.
+const SOFT_LIGHT: f32 = 0.2;
+
+/// The glow of a soft thread, `(how wide, how opaque)` as shares of the thread itself, and how
+/// opaque that leaves the thread. Without the glow, a bright thread seen from close by looks like
+/// a stick with a hard edge.
+const THREAD_GLOW: (f32, f32) = (3.0, 0.2);
+const THREAD_HEART: f32 = 0.65;
+
+/// The glow of a soft town: how wide it is as a share of the town's dot, and how opaque.
+const TOWN_GLOW: (f32, f32) = (1.8, 0.45);
+
+/// The opacity of a thread along the faintest way, and along a fully lit one between two of
+/// the brightest towns.
 const THREAD_ALPHA: (f32, f32) = (0.07, 0.5);
 
 /// The threads are drawn in this many steps of opacity, each step one shape for the GPU.
@@ -720,9 +734,12 @@ fn paint_globe(
 	});
 	sheets.shown.light.paint(share, window);
 	let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
-	paint_threads(&towns, exposure, colors, window);
-	window.paint_layer(|window| paint_city_glows(&towns, exposure, colors, window));
-	paint_towns(&towns, exposure, colors, window);
+	paint_threads(&towns, bounds, exposure, colors, window);
+	window.paint_layer(|window| {
+		paint_city_glows(&towns, exposure, colors, window);
+		paint_town_glows(&towns, bounds, exposure, colors, window);
+	});
+	paint_towns(&towns, bounds, exposure, colors, window);
 	tidy_edge(&light, sky, colors, window);
 	paint_rim(&light, stretched_unit(sky.sun), colors, window);
 	window.paint_layer(|window| paint_flash(camera, sky.sun, colors, window));
@@ -1296,6 +1313,8 @@ struct SeenTown {
 	y: f32,
 	degree: f32,
 	shows: f32,
+	/// How bright the town is (0 to 1, see [`TOWNS`]).
+	brightness: f32,
 }
 
 /// Every town as the camera sees it, in the order of [`TOWNS`]: `None` for those in daylight,
@@ -1309,7 +1328,8 @@ fn seen_towns(
 ) -> Vec<Option<SeenTown>> {
 	town_places()
 		.iter()
-		.map(|&place| {
+		.zip(TOWNS)
+		.map(|(&place, &[_, _, brightness])| {
 			let (facing, sunny) = (camera.facing(place), dot(place, sun));
 			if facing <= 0.0 || sunny >= 0.005 {
 				return None;
@@ -1326,16 +1346,19 @@ fn seen_towns(
 					degree,
 					// Drowned out by the sun's glare, like the ground.
 					shows: shows * light.through_clouds(place) * (1.0 - light.glare(x, y)).powi(2),
+					brightness: f32::from(brightness) / 100.0,
 				})
 		})
 		.collect()
 }
 
-/// Paint the threads of light joining the `towns` (see [`THREADS`]) into a web: thin
-/// lines, brighter the brighter the way between the towns is. Threads of about the same
-/// opacity are drawn together as one shape, as thousands of single ones would be slow.
+/// Paint the threads of light joining the `towns` (see [`THREADS`]) into a web: thin, soft
+/// lines (see [`THREAD_GLOW`]), brighter the brighter the towns and the way between them are.
+/// Threads of about the same opacity are drawn together as one shape, as thousands of single
+/// ones would be slow.
 fn paint_threads(
 	towns: &[Option<SeenTown>],
+	bounds: Bounds<Pixels>,
 	exposure: f32,
 	colors: EarthColors,
 	window: &mut Window,
@@ -1347,35 +1370,79 @@ fn paint_threads(
 			fill_rule: FillRule::NonZero,
 		}))
 	};
-	let mut shades: [Option<PathBuilder>; THREAD_SHADES] = Default::default();
+	let mut shades: [Option<ThreadPaths>; THREAD_SHADES] = Default::default();
 	for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
 		let (Some(a), Some(b)) = (towns[usize::from(a)], towns[usize::from(b)]) else {
 			continue;
 		};
+		if passes_by(bounds, a, b) {
+			continue;
+		}
 		let true_width = THREAD_WIDTH * a.degree.min(b.degree);
 		let width = true_width.max(THREAD_MIN_WIDTH);
 		// On a small globe the threads are drawn wider than they are, so they are drawn fainter
 		// to match, or they would outshine the cities.
 		let thinned = true_width / width;
-		let alpha = thread_opacity(f32::from(lit) / 100.0) * a.shows.min(b.shows) * thinned;
+		let brightness = (a.brightness + b.brightness) / 2.0;
+		let opacity = thread_opacity(f32::from(lit) / 100.0, brightness);
+		let alpha = opacity * a.shows.min(b.shows) * thinned;
 		let Some(shade) = thread_shade(alpha) else {
 			continue;
 		};
-		let path = shades[shade].get_or_insert_with(filled);
-		add_line(path, (a.x, a.y), (b.x, b.y), width);
+		let paths = shades[shade].get_or_insert_with(|| ThreadPaths {
+			glow: filled(),
+			soft: filled(),
+			plain: filled(),
+		});
+		let (from, to) = ((a.x, a.y), (b.x, b.y));
+		if brightness < SOFT_LIGHT {
+			add_line(&mut paths.plain, from, to, width);
+		} else {
+			add_line(&mut paths.glow, from, to, width * THREAD_GLOW.0);
+			add_line(&mut paths.soft, from, to, width);
+		}
 	}
-	for (shade, path) in shades.into_iter().enumerate() {
-		// Building only fails for a broken shape; then there's nothing to draw.
-		if let Some(path) = path.and_then(|path| path.build().ok()) {
-			let alpha = (shade_opacity(shade) * exposure).min(1.0);
-			window.paint_path(path, colors.lights().opacity(alpha));
+	for (shade, paths) in shades.into_iter().enumerate() {
+		let Some(paths) = paths else {
+			continue;
+		};
+		let alpha = (shade_opacity(shade) * exposure).min(1.0);
+		for (path, opaque) in [
+			(paths.glow, THREAD_GLOW.1),
+			(paths.soft, THREAD_HEART),
+			(paths.plain, 1.0),
+		] {
+			// Building only fails for a broken shape; then there's nothing to draw.
+			if let Ok(path) = path.build() {
+				window.paint_path(path, colors.lights().opacity(alpha * opaque));
+			}
 		}
 	}
 }
 
-/// How opaque a thread is, from how lit the way along it is (0 to 1).
-fn thread_opacity(lit: f32) -> f32 {
-	THREAD_ALPHA.0 + (THREAD_ALPHA.1 - THREAD_ALPHA.0) * lit * lit
+/// The threads of one opacity: the soft ones with the glow under them, and the plain ones.
+struct ThreadPaths {
+	glow: PathBuilder,
+	soft: PathBuilder,
+	plain: PathBuilder,
+}
+
+/// Whether a thread between two towns stays outside the picture (`bounds`), as both are off the
+/// same side of it.
+fn passes_by(bounds: Bounds<Pixels>, a: SeenTown, b: SeenTown) -> bool {
+	// Room for the width of the thread and its glow.
+	let room = bounds.dilate(px(
+		THREAD_WIDTH * THREAD_GLOW.0 * a.degree.max(b.degree) + 2.0
+	));
+	let (left, right) = (room.left().into(), room.right().into());
+	let (top, bottom) = (room.top().into(), room.bottom().into());
+	a.x.max(b.x) < left || a.x.min(b.x) > right || a.y.max(b.y) < top || a.y.min(b.y) > bottom
+}
+
+/// How opaque a thread is, from how lit the way along it is, and how bright the towns it joins
+/// are on average (both 0 to 1).
+fn thread_opacity(lit: f32, brightness: f32) -> f32 {
+	THREAD_ALPHA.0 + (THREAD_ALPHA.1 - THREAD_ALPHA.0) * lit * lit * brightness
 }
 
 /// Which of the [`THREAD_SHADES`] a thread of opacity `alpha` is drawn in, or `None` if it is
@@ -1408,6 +1475,12 @@ fn add_line(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), width: f32
 	path.close();
 }
 
+/// How wide a town's dot is (pixels), where a degree of the ground is `degree` pixels.
+fn town_width(brightness: f32, degree: f32) -> f32 {
+	let (small, big) = TOWN_SIZE;
+	((small + (big - small) * brightness) * degree).max(TOWN_MIN_SIZE)
+}
+
 /// Paint the `towns` on the night side: a dot each, bigger and brighter the brighter the town.
 ///
 /// The dots are paths, not quads with round corners: GPUI moves a quad's edges to whole pixels,
@@ -1415,26 +1488,26 @@ fn add_line(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), width: f32
 /// same opacity are drawn together as one shape, as thousands of single ones would be slow.
 fn paint_towns(
 	towns: &[Option<SeenTown>],
+	bounds: Bounds<Pixels>,
 	exposure: f32,
 	colors: EarthColors,
 	window: &mut Window,
 ) {
 	let mut shades: [Vec<[Point<Pixels>; DOT_POINTS]>; TOWN_SHADES] = Default::default();
-	for (&[_, _, brightness], town) in TOWNS.iter().zip(towns) {
-		let Some(SeenTown {
-			x,
-			y,
-			degree,
-			shows,
-		}) = *town
-		else {
+	for &SeenTown {
+		x,
+		y,
+		degree,
+		shows,
+		brightness,
+	} in towns.iter().flatten()
+	{
+		let width = town_width(brightness, degree);
+		if !bounds.dilate(px(width)).contains(&point(px(x), px(y))) {
 			continue;
-		};
-		let brightness = f32::from(brightness) / 100.0;
-		let (small, big) = TOWN_SIZE;
-		let diameter = ((small + (big - small) * brightness) * degree).max(TOWN_MIN_SIZE);
+		}
 		if let Some(shade) = town_shade(town_opacity(brightness) * shows) {
-			shades[shade].push(dot_outline(x, y, diameter));
+			shades[shade].push(dot_outline(x, y, width));
 		}
 	}
 	for (shade, dots) in shades.iter().enumerate() {
@@ -1447,6 +1520,57 @@ fn paint_towns(
 	}
 }
 
+/// Paint a small soft glow round each of the brighter `towns` (see [`TOWN_GLOW`]). Each is a
+/// blurred shadow, which the GPU draws by itself. Building soft dots from layers of paths took
+/// several milliseconds a frame.
+fn paint_town_glows(
+	towns: &[Option<SeenTown>],
+	bounds: Bounds<Pixels>,
+	exposure: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
+	for &SeenTown {
+		x,
+		y,
+		degree,
+		shows,
+		brightness,
+	} in towns.iter().flatten()
+	{
+		let (wide, opaque) = TOWN_GLOW;
+		let width = town_width(brightness, degree) * wide;
+		let seen = bounds.dilate(px(2.0 * width));
+		if brightness < SOFT_LIGHT || !seen.contains(&point(px(x), px(y))) {
+			continue;
+		}
+		let alpha = (town_opacity(brightness) * shows * exposure).min(1.0);
+		paint_glow((x, y), width, width / 2.0, opaque * alpha, colors, window);
+	}
+}
+
+/// Paint a round light `width` pixels wide at `(x, y)`, its edge blurred over `blur` pixels.
+fn paint_glow(
+	(x, y): (f32, f32),
+	width: f32,
+	blur: f32,
+	alpha: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
+	window.paint_drop_shadows(
+		circle(x, y, width),
+		Corners::all(px(width / 2.0)),
+		&[BoxShadow {
+			color: colors.lights().opacity(alpha),
+			offset: point(px(0.0), px(0.0)),
+			blur_radius: px(blur),
+			spread_radius: px(0.0),
+			inset: false,
+		}],
+	);
+}
+
 /// Paint a soft glow round the hearts of the big cities among the `towns` (see [`CITY_GLOW`]).
 fn paint_city_glows(
 	towns: &[Option<SeenTown>],
@@ -1454,33 +1578,20 @@ fn paint_city_glows(
 	colors: EarthColors,
 	window: &mut Window,
 ) {
-	for (&[_, _, brightness], town) in TOWNS.iter().zip(towns) {
-		let Some(SeenTown {
-			x,
-			y,
-			degree,
-			shows,
-		}) = *town
-		else {
-			continue;
-		};
-		let brightness = f32::from(brightness) / 100.0;
+	for &SeenTown {
+		x,
+		y,
+		degree,
+		shows,
+		brightness,
+	} in towns.iter().flatten()
+	{
 		if brightness < CITY_GLOW {
 			continue;
 		}
 		let alpha = (town_opacity(brightness) * shows * exposure).min(1.0);
 		let glow = CITY_GLOW_SIZE * degree * brightness;
-		window.paint_drop_shadows(
-			circle(x, y, glow),
-			Corners::all(px(glow / 2.0)),
-			&[BoxShadow {
-				color: colors.lights().opacity(0.2 * alpha),
-				offset: point(px(0.0), px(0.0)),
-				blur_radius: px(glow),
-				spread_radius: px(0.0),
-				inset: false,
-			}],
-		);
+		paint_glow((x, y), glow, glow, 0.2 * alpha, colors, window);
 	}
 }
 
@@ -1895,15 +2006,39 @@ mod tests {
 		assert_eq!(thread_shade(0.0), None);
 		assert_eq!(thread_shade(THREAD_ALPHA.1), Some(THREAD_SHADES - 1));
 		assert!(
-			thread_shade(thread_opacity(0.0)).is_some(),
+			thread_shade(thread_opacity(0.0, 0.0)).is_some(),
 			"faint ways show"
 		);
 		let half_step = THREAD_ALPHA.1 / THREAD_SHADES as f32 / 2.0;
 		for lit in [0.0, 0.3, 0.7, 1.0] {
-			let alpha = thread_opacity(lit);
+			let alpha = thread_opacity(lit, lit);
 			let shade = thread_shade(alpha).expect("bright enough to see");
 			assert!((shade_opacity(shade) - alpha).abs() <= half_step + 1e-6);
 		}
+	}
+
+	#[test]
+	fn only_threads_off_one_side_of_the_picture_are_skipped() {
+		let bounds = picture(100.0, 100.0);
+		let town = |x: f32, y: f32| SeenTown {
+			x,
+			y,
+			degree: 10.0,
+			shows: 1.0,
+			brightness: 0.5,
+		};
+		let skipped = |a, b| passes_by(bounds, a, b);
+		assert!(skipped(town(-20.0, 50.0), town(-30.0, 60.0)));
+		assert!(skipped(town(50.0, 120.0), town(60.0, 130.0)));
+		assert!(!skipped(town(-20.0, 50.0), town(20.0, 50.0)), "comes in");
+		assert!(!skipped(town(-20.0, 50.0), town(120.0, 50.0)), "crosses");
+		assert!(!skipped(town(-3.0, 50.0), town(-3.0, 60.0)), "glows in");
+	}
+
+	#[test]
+	fn threads_between_brighter_towns_shine_brighter() {
+		assert!(thread_opacity(1.0, 0.3) < 0.6 * thread_opacity(1.0, 0.9));
+		assert_eq!(thread_opacity(1.0, 1.0), THREAD_ALPHA.1);
 	}
 
 	#[test]
