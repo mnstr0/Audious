@@ -706,6 +706,11 @@ fn visualizer_page(ctx: &Ctx) -> SettingPage {
 			LinesKind::Ribbons,
 			"Ribbons, Theme Ribbons and Dynamic Ribbons.",
 		))
+		.group(lines_options_group(
+			ctx,
+			LinesKind::NewLines,
+			"New Lines only.",
+		))
 }
 
 /// The switch that keeps the full-screen visualizer's track info card on screen.
@@ -924,6 +929,7 @@ fn position_column_item(ctx: &Ctx) -> SettingItem {
 enum LinesKind {
 	Lines,
 	Ribbons,
+	NewLines,
 }
 
 impl LinesKind {
@@ -931,6 +937,19 @@ impl LinesKind {
 		match self {
 			LinesKind::Lines => "Lines",
 			LinesKind::Ribbons => "Ribbons",
+			LinesKind::NewLines => "New Lines",
+		}
+	}
+
+	/// What the Music pulse switch does for this family.
+	fn pulse_description(self) -> &'static str {
+		match self {
+			LinesKind::Lines | LinesKind::Ribbons => {
+				"The music plucks the ribbons, and speeds them up when it is loud."
+			}
+			LinesKind::NewLines => {
+				"The music ripples the veil, and makes it brighter and faster when it is loud."
+			}
 		}
 	}
 
@@ -939,6 +958,7 @@ impl LinesKind {
 		match self {
 			LinesKind::Lines => &mut settings.lines,
 			LinesKind::Ribbons => &mut settings.ribbons,
+			LinesKind::NewLines => &mut settings.new_lines,
 		}
 	}
 
@@ -947,6 +967,7 @@ impl LinesKind {
 		match self {
 			LinesKind::Lines => settings.lines,
 			LinesKind::Ribbons => settings.ribbons,
+			LinesKind::NewLines => settings.new_lines,
 		}
 	}
 }
@@ -974,7 +995,7 @@ impl LinesOption {
 	}
 }
 
-/// The group of options for the Lines or Ribbons visualizers.
+/// The group of options for the Lines, Ribbons or New Lines visualizers.
 fn lines_options_group(ctx: &Ctx, kind: LinesKind, description: &'static str) -> SettingGroup {
 	SettingGroup::new()
 		.title(kind.title())
@@ -985,7 +1006,7 @@ fn lines_options_group(ctx: &Ctx, kind: LinesKind, description: &'static str) ->
 		)
 		.item(
 			lines_option_item(ctx, "Music pulse", kind, LinesOption::MusicPulse)
-				.description("The music plucks the ribbons, and speeds them up when it is loud."),
+				.description(kind.pulse_description()),
 		)
 }
 

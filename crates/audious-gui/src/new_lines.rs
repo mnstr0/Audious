@@ -13,7 +13,9 @@
 //! - *Stripes.* It is woven from fine stripes. Where they get too fine to see they melt into a satin.
 //! - *Glare.* Whatever is bright spills light into the air round it (see [`Glare`]).
 //! - *Glitter as dust.* Hundreds of flecks a pixel or two wide come off the veil, coast away, sink a
-//!   little and wander. Most are too dim to see at any moment, and those aren't painted at all.
+//!   little and wander. Most are too dim to see at any moment, and those aren't painted at all. Once
+//!   off the veil they move and turn on their own: a pulse in the veil pushes those near it out the
+//!   way it is going, and they coast on when the veil swings back (see [`Glitter`]).
 //! - *The sky* has a color for each corner. It follows the month and the time of day: near black at
 //!   the bottom at night, and warm at dawn and dusk, when the veil is brightest. In the close view one
 //!   corner is always dark.
@@ -22,12 +24,13 @@
 //! Ribbons (see [`crate::lines`] and [`crate::silk`]).
 //!
 //! **The music.** Louder music makes the veil swell, glow and move faster, each frequency band sends
-//! a ripple along it (see [`Strings`]), and treble makes the glitter sparkle.
+//! a ripple along it (see [`Strings`]) that pushes the glitter out, and treble makes the glitter
+//! sparkle.
 
 use crate::lava_lamp::mix;
 use crate::lines::{
-	LinesScene, View, circle, coasted, daylight, defocus, flake_angle, life_envelope, shimmer,
-	twilight, unit, wandered,
+	FRICTION, LinesScene, View, circle, coasted, daylight, defocus, flake_angle, life_envelope,
+	shimmer, twilight, unit, wandered,
 };
 use crate::silk::{Point3, Strings, dot, facing, minus, paint_strip, spot, unit_long};
 use crate::valleys::{lerp, smoothstep};
@@ -94,7 +97,7 @@ const VEIL_TINT: f32 = 0.1;
 
 /// How many flecks of glitter there are. Only the few catching the light are painted.
 const FLECKS: usize = 1000;
-/// The shortest and longest a fleck lives (seconds of scene time).
+/// The shortest and longest a fleck lives (seconds).
 const LIFE: (f32, f32) = (4.0, 9.0);
 /// How far from the veil a fleck can start, the speed it leaves at, and the speeds it drifts
 /// along and sinks at (world units, and world units per second).
@@ -102,6 +105,18 @@ const START_SPREAD: f32 = 0.12;
 const THROW: f32 = 0.3;
 const DRIFT: f32 = 0.035;
 const SINK: f32 = 0.012;
+/// How fast a pulse throws a fleck off, for each world unit the veil moves (per second); from how far
+/// away it still does (world units); how far to the sides flecks scatter (0 would send them all
+/// straight along the pulse); and how much faster they spin for it (radians per world unit a second).
+const PUSH: f32 = 4.5;
+const PUSH_REACH: f32 = 0.35;
+const SCATTER: f32 = 0.6;
+const PUSH_SPIN: f32 = 5.0;
+/// Flecks never come closer to the camera than this (world units).
+const NEAREST: f32 = 1.0;
+/// After a gap this long (seconds), such as while another visualizer was showing, the glitter starts
+/// afresh.
+const LONG_GAP: f32 = 1.0;
 /// How far flecks stray at random, compared with the glitter of Lines (which measures in shares
 /// of the view, so this also turns that into world units).
 const STRAY: f32 = 4.0;
@@ -300,6 +315,12 @@ impl Shot {
 	}
 }
 
+/// How far away the veil is on average at `side` (-1 at the left edge of the view to 1 at the right),
+/// for how close the camera is.
+fn distance(side: f32, shot: &Shot) -> f32 {
+	shot.between(DISTANCE) * (-shot.between(APPROACH) * side).exp()
+}
+
 /// Where the veil is at `along` (0 at its left end to 1 at its right) and `across` (0 at one edge
 /// to 1 at the other), moved up by `lift` (world units).
 ///
@@ -313,9 +334,7 @@ fn place(along: f32, across: f32, lift: f32, shot: &Shot) -> Point3 {
 	let a = side * view.frame.waves;
 	let q = across - 0.5;
 	// It comes out of the distance on the left and passes close by on the right.
-	let depth = shot.between(DISTANCE)
-		* (-shot.between(APPROACH) * side).exp()
-		* (1.0 + 0.08 * (1.7 * a + 0.16 * time).sin());
+	let depth = distance(side, shot) * (1.0 + 0.08 * (1.7 * a + 0.16 * time).sin());
 	let swell = 0.85 + 0.3 * view.energy;
 	let path = swell
 		* view.frame.rise
@@ -494,8 +513,14 @@ fn spread(light: &[f32], reach: usize) -> Vec<f32> {
 }
 
 /// Paint `scene` into `bounds`: the `sky` with the veil's glare in it, then the veil, then its
-/// glitter.
-pub fn paint_new_lines(bounds: Bounds<Pixels>, scene: &LinesScene, sky: Sky, window: &mut Window) {
+/// `glitter`, moved on to this moment. Without `glitter` there are no flecks.
+pub fn paint_new_lines(
+	bounds: Bounds<Pixels>,
+	scene: &LinesScene,
+	sky: Sky,
+	glitter: Option<&mut Glitter>,
+	window: &mut Window,
+) {
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
 	if width <= 0.0 || height <= 0.0 {
@@ -511,11 +536,15 @@ pub fn paint_new_lines(bounds: Bounds<Pixels>, scene: &LinesScene, sky: Sky, win
 			paint_sky(bounds, sky.corners(shot.close), sky.veil(), &glare, window);
 		});
 		paint_veil(&shot, &knots, sky.veil(), window);
+		let Some(glitter) = glitter else {
+			return;
+		};
+		glitter.move_on(&shot, scene);
 		let sparkle = SPARKLE * scene.strings().sparkle() * shot.view.energy;
 		// In a layer of its own, so GPUI doesn't mix the glitter in between the veil's paths (see
 		// `paint_lines`).
 		window.paint_layer(|window| {
-			for fleck in (0..FLECKS).filter_map(|i| fleck(i, sparkle, &shot)) {
+			for fleck in glitter.flecks(sparkle, &shot) {
 				paint_fleck(fleck, sky.veil(), window);
 			}
 		});
@@ -643,45 +672,205 @@ struct Fleck {
 	hue: f32,
 }
 
-/// Where fleck `i` is in the 3D world, and how visible it is for the point in its life (0 to 1).
-/// Every life starts at a new spot on the veil, as the veil was at that moment.
-fn fleck_place(i: usize, shot: &Shot) -> (Point3, f32) {
-	let life = lerp(LIFE.0, LIFE.1, unit(0x5000_0000 ^ i as u32));
-	// Each starts part-way through a life, so they don't all appear together.
-	let lived = shot.view.time / life + unit(0x6000_0000 ^ i as u32);
-	let cycle = lived.floor();
-	let phase = lived - cycle;
-	let age = phase * life;
-	// A different set of random numbers for every fleck and every life.
-	let seed = (cycle as u32)
-		.wrapping_mul(FLECKS as u32)
-		.wrapping_add(i as u32)
-		.wrapping_mul(16);
-	let random = |k: u32| unit(seed.wrapping_add(k));
-	// Evenly either way, from -1 to 1.
-	let either = |k: u32| 2.0 * random(k) - 1.0;
-	let mut then = *shot;
-	then.view.time -= age;
-	let [x, y, depth] = place(random(0), random(1), 0.0, &then);
-	// Thrown off in any direction, slowing down in the air.
-	let away = unit_long([either(2), either(3), either(4)]);
-	let gone = START_SPREAD * random(5) + THROW * random(6) * coasted(age);
-	let stray = |seed: u32| STRAY * wandered(age, |swing| random(seed + swing));
-	let place = [
-		x + away[0] * gone + DRIFT * age + stray(7),
-		y + away[1] * gone - SINK * age + stray(11),
-		depth + away[2] * gone,
-	];
-	(place, life_envelope(phase))
+/// One flake of glitter in the 3D world, which moves and turns on its own from frame to frame.
+#[derive(Debug, Clone, Copy)]
+struct Flake {
+	/// Picks this life's random numbers.
+	seed: u32,
+	/// How long it lives, and how long it has lived (seconds).
+	life: f32,
+	age: f32,
+	/// Where it is, apart from its drifting (see [`Flake::drifted`]), and how fast it moves (world
+	/// units per second).
+	place: Point3,
+	speed: Point3,
+	/// How far pulses have turned it, on top of its own tumbling (radians).
+	turned: f32,
+	/// How far the music had moved the veil beside it in the last frame (see [`Strings::at`]).
+	heard: f32,
 }
 
-/// Fleck `i` for this frame, with the treble at `sparkle`, or `None` when it is too dim to see.
-fn fleck(i: usize, sparkle: f32, shot: &Shot) -> Option<Fleck> {
+impl Flake {
+	/// A random number from 0 to 1, the same for number `k` all through this life.
+	fn random(&self, k: u32) -> f32 {
+		unit(self.seed.wrapping_add(k))
+	}
+
+	/// The same, but evenly from -1 to 1.
+	fn either(&self, k: u32) -> f32 {
+		2.0 * self.random(k) - 1.0
+	}
+
+	/// Flake `i` in its life number `lives`, `age` seconds into it, near the veil in `shot`.
+	fn new(i: usize, lives: u32, age: f32, shot: &Shot, strings: &Strings) -> Self {
+		let seed = lives
+			.wrapping_mul(FLECKS as u32)
+			.wrapping_add(i as u32)
+			.wrapping_mul(16);
+		let mut flake = Flake {
+			seed,
+			life: lifetime(i),
+			age,
+			place: [0.0; 3],
+			speed: [0.0; 3],
+			turned: 0.0,
+			heard: 0.0,
+		};
+		let (along, across) = (flake.random(0), flake.random(1));
+		flake.heard = shot.view.energy * strings.at(across, along);
+		let veil = place(along, across, LIFT * flake.heard, shot);
+		// Thrown off in any direction, slowing down in the air.
+		let away = unit_long([flake.either(2), flake.either(3), flake.either(4)]);
+		let throw = THROW * flake.random(6);
+		let gone = START_SPREAD * flake.random(5) + throw * coasted(age);
+		let speed = throw * (-FRICTION * age).exp();
+		flake.place = std::array::from_fn(|k| veil[k] + gone * away[k]);
+		flake.speed = away.map(|part| speed * part);
+		flake
+	}
+
+	/// Keep its place in the picture while the camera moves in or out, from the shot `before` to
+	/// `now`. That is drawn by moving the veil, so the glitter has to come along.
+	fn follow_camera(&mut self, before: &Shot, now: &Shot) {
+		let [x, y, depth] = self.place;
+		let side = x / (now.view.half_width * depth);
+		let nearer = distance(side, now) / distance(side, before);
+		let climbed = (now.close - before.close) * CLIMB * side * now.view.frame.rise;
+		self.place = [
+			x * nearer,
+			(y + climbed * now.view.half_height * depth) * nearer,
+			depth * nearer,
+		];
+	}
+
+	/// Let the veil push it, if a pulse is passing close by.
+	fn feel_pulse(&mut self, shot: &Shot, strings: &Strings) {
+		let [x, y, depth] = self.place;
+		let side = x / (shot.view.half_width * depth);
+		let along = (side / REACH + 1.0) / 2.0;
+		let across = self.random(1);
+		let heard = shot.view.energy * strings.at(across, along);
+		let moved = heard - self.heard;
+		self.heard = heard;
+		// Only the veil's way out pushes. If its way back pulled as well, the glitter would end up
+		// where it began, just following the veil.
+		if heard * moved <= 0.0 {
+			return;
+		}
+		let veil = place(along, across, LIFT * heard, shot);
+		let gap = (y - veil[1]).hypot(depth - veil[2]);
+		let felt = (-(gap / PUSH_REACH).powi(2)).exp();
+		// Added up over a pulse this depends only on how far the veil went, not on how many frames
+		// were drawn meanwhile.
+		let push = PUSH * LIFT * shot.view.frame.size * moved.abs() * felt;
+		let out = unit_long([
+			SCATTER * self.either(2),
+			moved.signum(),
+			SCATTER * self.either(4),
+		]);
+		for (speed, out) in self.speed.iter_mut().zip(out) {
+			*speed += push * out;
+		}
+	}
+
+	/// Coast on for `seconds`, as the air slows it.
+	fn coast(&mut self, seconds: f32) {
+		let slowed = (-FRICTION * seconds).exp();
+		let [x, y, z] = self.speed;
+		self.turned += PUSH_SPIN * x.hypot(y).hypot(z) * seconds;
+		for (place, speed) in self.place.iter_mut().zip(&mut self.speed) {
+			*place += *speed * coasted(seconds);
+			*speed *= slowed;
+		}
+		self.place[2] = self.place[2].max(NEAREST);
+		self.age += seconds;
+	}
+
+	/// Where it is with its drifting, sinking and wandering added.
+	fn drifted(&self) -> Point3 {
+		let [x, y, depth] = self.place;
+		let stray = |first: u32| STRAY * wandered(self.age, |swing| self.random(first + swing));
+		[
+			x + DRIFT * self.age + stray(7),
+			y - SINK * self.age + stray(11),
+			depth,
+		]
+	}
+}
+
+/// How long flake `i` lives each time (seconds).
+fn lifetime(i: usize) -> f32 {
+	lerp(LIFE.0, LIFE.1, unit(0x5000_0000 ^ i as u32))
+}
+
+/// The glitter. The veil is worked out afresh for every frame from the time and the music, but this
+/// is remembered from one frame to the next, so a push can go on after the pulse that gave it.
+#[derive(Debug, Default)]
+pub struct Glitter {
+	flakes: Vec<Flake>,
+	/// How many flakes have been born, so every life gets new random numbers.
+	lives: u32,
+	/// The scene's clock and the shot when it last moved on, or `None` before the first frame.
+	last: Option<(f64, Shot)>,
+}
+
+impl Glitter {
+	/// Move everything on to the moment of `scene`, seen in `shot`.
+	fn move_on(&mut self, shot: &Shot, scene: &LinesScene) {
+		let now = scene.clock();
+		let strings = scene.strings();
+		match self.last.replace((now, *shot)) {
+			Some((then, before))
+				if ((now - then) as f32) < LONG_GAP
+					// This changes with the shape of the band, and the veil with it.
+					&& before.view.half_width == shot.view.half_width =>
+			{
+				let seconds = (now - then) as f32;
+				for (i, flake) in self.flakes.iter_mut().enumerate() {
+					flake.follow_camera(&before, shot);
+					flake.feel_pulse(shot, strings);
+					flake.coast(seconds);
+					if flake.age >= flake.life {
+						self.lives = self.lives.wrapping_add(1);
+						*flake = Flake::new(i, self.lives, 0.0, shot, strings);
+					}
+				}
+			}
+			_ => self.scatter(shot, strings),
+		}
+	}
+
+	/// Put every flake back near the veil. The random numbers don't change, so the glitter doesn't
+	/// flicker while the window is being resized.
+	fn scatter(&mut self, shot: &Shot, strings: &Strings) {
+		self.lives = 0;
+		self.flakes = (0..FLECKS)
+			.map(|i| {
+				// Each is part-way through its life, so they don't all disappear together.
+				let age = lifetime(i) * unit(0x6000_0000 ^ i as u32);
+				Flake::new(i, 0, age, shot, strings)
+			})
+			.collect();
+	}
+
+	/// The flakes bright enough to see, with the treble at `sparkle`.
+	fn flecks(&self, sparkle: f32, shot: &Shot) -> impl Iterator<Item = Fleck> {
+		let clock = self.last.map_or(0.0, |(clock, _)| clock as f32);
+		let flakes = self.flakes.iter().enumerate();
+		flakes.filter_map(move |(i, flake)| fleck(i, flake, clock, sparkle, shot))
+	}
+}
+
+/// Flake `i` as it looks when the glitter's clock is at `clock`, with the treble at `sparkle`, or
+/// `None` when it is too dim to see.
+fn fleck(i: usize, flake: &Flake, clock: f32, sparkle: f32, shot: &Shot) -> Option<Fleck> {
 	let view = &shot.view;
-	let flash = flake_angle(i, view.time).cos().abs().powi(FLASH_SHARPNESS);
-	let (place, alive) = fleck_place(i, shot);
+	let angle = flake_angle(i, clock) + flake.turned;
+	let flash = angle.cos().abs().powi(FLASH_SHARPNESS);
+	let place = flake.drifted();
 	let depth = place[2];
 	let soft = defocus(depth);
+	let alive = life_envelope(flake.age / flake.life);
 	// Out of focus, the same light is spread over a wider spot.
 	let alpha = alive * (FLECK_DIM + sparkle + flash).min(1.0) * (1.0 - 0.6 * soft);
 	if alpha < TOO_DIM {
@@ -694,7 +883,7 @@ fn fleck(i: usize, sparkle: f32, shot: &Shot) -> Option<Fleck> {
 		y,
 		size: (size * (1.0 + 0.6 * flash + soft)).max(MIN_FLECK),
 		alpha,
-		hue: shimmer(i, view.time),
+		hue: shimmer(i, clock),
 	})
 }
 
@@ -720,6 +909,7 @@ fn paint_fleck(fleck: Fleck, color: Hsla, window: &mut Window) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::silk::SILK_BANDS;
 	use crate::state::Transport;
 	use std::time::Duration;
 
@@ -852,35 +1042,142 @@ mod tests {
 		assert!(at(&shot, 0.6, 800.0) < close);
 	}
 
+	/// A wide band's shot of `scene`.
+	fn wide_shot(scene: &LinesScene) -> Shot {
+		Shot::new(0.0, 0.0, 1600.0, 900.0, scene)
+	}
+
+	/// The glitter of `scene`, freshly scattered.
+	fn glitter_of(scene: &LinesScene) -> Glitter {
+		let mut glitter = Glitter::default();
+		glitter.move_on(&wide_shot(scene), scene);
+		glitter
+	}
+
+	/// Play `frames` frames (60 a second) with every band at `db`, moving the glitter along.
+	fn play(scene: &mut LinesScene, glitter: &mut Glitter, frames: usize, db: f32) {
+		for _ in 0..frames {
+			let frame = Duration::from_secs_f32(1.0 / 60.0);
+			scene.advance(frame, Transport::Playing, 1.0, &[db; SILK_BANDS]);
+			glitter.move_on(&wide_shot(scene), scene);
+		}
+	}
+
+	/// How fast the flakes are going upwards, on average.
+	fn rising(glitter: &Glitter) -> f32 {
+		let total: f32 = glitter.flakes.iter().map(|flake| flake.speed[1]).sum();
+		total / glitter.flakes.len() as f32
+	}
+
 	#[test]
 	fn glitter_always_stays_in_front_of_the_camera() {
 		in_every_view(|shot, _, _| {
-			for i in 0..FLECKS {
-				let ([x, y, depth], alive) = fleck_place(i, shot);
+			let mut glitter = Glitter::default();
+			glitter.scatter(shot, LinesScene::default().strings());
+			for flake in &glitter.flakes {
+				let [x, y, depth] = flake.drifted();
 				assert!(x.is_finite() && y.is_finite() && depth > 0.5);
-				assert!((0.0..=1.0).contains(&alive));
 			}
 		});
+		// Nor does half a minute of heavy beats throw any of it at the camera, or far away.
+		let mut scene = scene_at(5);
+		let mut glitter = glitter_of(&scene);
+		for _ in 0..60 {
+			play(&mut scene, &mut glitter, 6, -10.0);
+			play(&mut scene, &mut glitter, 24, -40.0);
+			for flake in &glitter.flakes {
+				let [x, y, depth] = flake.drifted();
+				assert!(x.is_finite() && y.abs() < 8.0, "{x}, {y}");
+				assert!((NEAREST..20.0).contains(&depth), "{depth}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_pulse_pushes_the_glitter_out_the_way_it_goes_and_it_coasts_on() {
+		let mut scene = scene_at(5);
+		let mut glitter = glitter_of(&scene);
+		play(&mut scene, &mut glitter, 120, -40.0);
+		let calm = rising(&glitter);
+		play(&mut scene, &mut glitter, 6, -20.0);
+		let pushed = rising(&glitter);
+		assert!(pushed > calm + 0.03, "{calm} to {pushed}");
+		// The veil is let go and swings back, but the glitter still goes on outwards.
+		play(&mut scene, &mut glitter, 12, -40.0);
+		assert!(rising(&glitter) > calm + 0.01, "{}", rising(&glitter));
+	}
+
+	#[test]
+	fn glitter_away_from_the_veil_is_not_pushed() {
+		let mut scene = scene_at(5);
+		let mut glitter = glitter_of(&scene);
+		play(&mut scene, &mut glitter, 120, -40.0);
+		for flake in &mut glitter.flakes {
+			flake.place[1] += 10.0 * PUSH_REACH;
+			flake.speed = [0.0; 3];
+			flake.age = 0.0;
+		}
+		play(&mut scene, &mut glitter, 6, -20.0);
+		assert!(rising(&glitter).abs() < 0.001, "{}", rising(&glitter));
+	}
+
+	#[test]
+	fn a_swelling_veil_does_not_carry_the_glitter_with_it() {
+		let scene = scene_at(30);
+		let mut shot = wide_shot(&scene);
+		let mut glitter = glitter_of(&scene);
+		let places = |glitter: &Glitter| -> Vec<Point3> {
+			glitter.flakes.iter().map(|flake| flake.place).collect()
+		};
+		let before = places(&glitter);
+		let veil = place(0.3, 0.5, 0.0, &shot);
+		shot.view.energy = 0.0;
+		assert_ne!(place(0.3, 0.5, 0.0, &shot), veil);
+		glitter.move_on(&shot, &scene);
+		for (now, before) in places(&glitter).iter().zip(&before) {
+			for (now, before) in now.iter().zip(before) {
+				assert!((now - before).abs() < 0.001, "{before} to {now}");
+			}
+		}
+	}
+
+	#[test]
+	fn the_camera_moving_back_takes_the_glitter_along() {
+		let scene = scene_at(5);
+		let mut shot = wide_shot(&scene);
+		let mut glitter = glitter_of(&scene);
+		shot.close = 0.0;
+		glitter.move_on(&shot, &scene);
+		let total: f32 = glitter
+			.flakes
+			.iter()
+			.map(|flake| {
+				let side = flake.place[0] / (shot.view.half_width * flake.place[2]);
+				flake.place[2] / distance(side, &shot)
+			})
+			.sum();
+		let average = total / FLECKS as f32;
+		assert!((0.85..1.15).contains(&average), "{average}");
 	}
 
 	#[test]
 	fn only_a_few_flecks_flash_at_once() {
 		let scene = scene_at(30);
-		let shot = Shot::new(0.0, 0.0, 1600.0, 900.0, &scene);
-		let flecks: Vec<Fleck> = (0..FLECKS).filter_map(|i| fleck(i, 0.0, &shot)).collect();
-		let flashing = flecks.iter().filter(|f| f.alpha > HALO_FROM).count();
+		let glitter = glitter_of(&scene);
+		let shot = wide_shot(&scene);
+		let flecks = glitter.flecks(0.0, &shot);
+		let flashing = flecks.filter(|f| f.alpha > HALO_FROM).count();
 		assert!(flashing > 10 && flashing < FLECKS / 5, "{flashing}");
 	}
 
 	#[test]
 	fn treble_makes_the_glitter_brighter() {
 		let scene = scene_at(30);
-		let shot = Shot::new(0.0, 0.0, 1600.0, 900.0, &scene);
+		let glitter = glitter_of(&scene);
+		let shot = wide_shot(&scene);
 		let light = |sparkle: f32| -> f32 {
-			(0..FLECKS)
-				.filter_map(|i| fleck(i, sparkle, &shot))
-				.map(|f| f.alpha)
-				.sum()
+			let flecks = glitter.flecks(sparkle, &shot);
+			flecks.map(|f| f.alpha).sum()
 		};
 		assert!(light(SPARKLE) > 1.5 * light(0.0));
 	}

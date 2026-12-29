@@ -138,6 +138,8 @@ pub struct Settings {
 	pub lines: LinesOptions,
 	/// Options for the Ribbons visualizers (Ribbons, Theme Ribbons, Dynamic Ribbons).
 	pub ribbons: LinesOptions,
+	/// Options for the New Lines visualizer.
+	pub new_lines: LinesOptions,
 	/// Full-screen visualizer: keep the now-playing card (cover, title, artist, album) on
 	/// screen instead of letting it fade away after a few seconds. Off by default.
 	pub keep_full_screen_info: bool,
@@ -580,7 +582,7 @@ impl Settings {
 	}
 }
 
-/// Options for the Lines and Ribbons visualizers, set in Settings → Customization.
+/// Options for the Lines, Ribbons and New Lines visualizers, set in Settings → Customization.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LinesOptions {
@@ -804,6 +806,7 @@ impl Default for Settings {
 			cover_colors: BTreeMap::new(),
 			lines: LinesOptions::default(),
 			ribbons: LinesOptions::default(),
+			new_lines: LinesOptions::default(),
 			keep_full_screen_info: false,
 			full_screen_info_corner: ScreenCorner::default(),
 			now_playing_strip_height: None,
@@ -1115,9 +1118,11 @@ mod tests {
 		};
 		assert_eq!(Settings::default().lines, on);
 		assert_eq!(Settings::default().ribbons, on);
+		assert_eq!(Settings::default().new_lines, on);
 		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
 		assert_eq!(older.lines, on);
 		assert_eq!(older.ribbons, on);
+		assert_eq!(older.new_lines, on);
 		let partial: Settings = serde_json::from_str(r#"{"ribbons": {"glitter": false}}"#).unwrap();
 		assert!(!partial.ribbons.glitter);
 		assert!(partial.ribbons.music_pulse);

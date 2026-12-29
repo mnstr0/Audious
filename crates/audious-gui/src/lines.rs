@@ -178,7 +178,7 @@ const WIND_RATE: f32 = 0.09;
 /// per second) that air resistance lets them reach, and `FRICTION` (per second) is how
 /// quickly the air brings them to it.
 const FALL_SPEED: f32 = 0.02;
-const FRICTION: f32 = 1.0;
+pub const FRICTION: f32 = 1.0;
 /// Particles are thrown out at birth, mostly upwards, at up to this speed (share of the
 /// half-height per second), then the air slows them.
 const THROW: f32 = 0.12;
@@ -459,12 +459,20 @@ pub struct LinesScene {
 	energy: f32,
 	/// The strings that carry the music along the cloths.
 	strings: Strings,
+	/// Like `time`, but loud music doesn't speed it up. An `f64`, because New Lines' glitter needs
+	/// the tiny steps between frames to stay exact after hours of playing.
+	clock: f64,
 }
 
 impl LinesScene {
 	/// The strings that carry the music along the cloths.
 	pub fn strings(&self) -> &Strings {
 		&self.strings
+	}
+
+	/// How many seconds the scene has been moving for, however loud the music was.
+	pub fn clock(&self) -> f64 {
+		self.clock
 	}
 
 	/// Move the scene on by `elapsed` real time, with the music at `level` (0 to 1, see
@@ -493,6 +501,7 @@ impl LinesScene {
 		}
 		let speedup = 1.0 + MAX_SPEEDUP * self.energy;
 		self.time += elapsed.as_secs_f32() * self.speed * speedup;
+		self.clock += elapsed.as_secs_f64() * f64::from(self.speed);
 		// The strings swing in real time: a beat's wave runs as fast in quiet music as in loud.
 		self.strings.swing(elapsed.as_secs_f32());
 		transport == Transport::Playing

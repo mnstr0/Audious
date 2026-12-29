@@ -98,7 +98,7 @@ use crate::lines::{
 };
 use crate::new_earth::{NewEarthScene, NewEarthSheets, paint_new_earth};
 use crate::new_earth_weather::Weather;
-use crate::new_lines::{Sky, paint_new_lines};
+use crate::new_lines::{Glitter, Sky, paint_new_lines};
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
 use crate::spectrogram::{self, Spectrogram, SpectrogramColors};
@@ -323,6 +323,8 @@ pub struct VisualizerPanel {
 	/// For Lines: when the scene was last moved on; `None` while paused or still, so it doesn't
 	/// jump when playback resumes.
 	last_lines: Option<Instant>,
+	/// New Lines' glitter, which moves on its own. Shared with the canvas that paints it.
+	new_lines_glitter: Rc<RefCell<Glitter>>,
 	/// For Valleys: where the flight is.
 	valleys: ValleysScene,
 	/// For Valleys: when the flight was last moved on; `None` while paused or still, so it
@@ -399,6 +401,7 @@ impl VisualizerPanel {
 			last_spectrogram: None,
 			lines: LinesScene::default(),
 			last_lines: None,
+			new_lines_glitter: Rc::default(),
 			valleys: ValleysScene::on_tour(tour_number()),
 			last_valleys: None,
 			valleys_ground: Rc::default(),
@@ -1142,18 +1145,25 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// New Lines moves on exactly as Lines does, so it shares its scene.
+	/// New Lines' veil moves on exactly as Lines does, so it shares its scene. Its glitter has a
+	/// memory of its own.
 	fn render_new_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		if self.update_lines(true, cx) {
+		let options = self.state.read(cx).settings.new_lines;
+		if self.update_lines(options.music_pulse, cx) {
 			self.request_next_frame(window, cx);
 		}
 		// Copied for the canvas, as in `render_lines`.
 		let scene = self.lines;
+		let glitter = Rc::clone(&self.new_lines_glitter);
 		let now = local_time();
 		let sky = Sky::new(current_month(), now.hour, now.day);
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_new_lines(bounds, &scene, sky, window),
+			move |bounds, _, window, _| {
+				let mut glitter = glitter.borrow_mut();
+				let shown = options.glitter.then_some(&mut *glitter);
+				paint_new_lines(bounds, &scene, sky, shown, window)
+			},
 		)
 		.size_full()
 		.into_any_element()
