@@ -113,9 +113,7 @@ SOFTWARE.
 ## GPUI (from Zed)
 
 Audious is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
-as the `gpui` crate (and its `gpui_*` helper crates), version 0.3.0. Two of the helpers,
-`gpui_renderer_wgpu` and `gpui_platform_apple`, are copies in `vendor/` with one small change
-each: gradients are drawn without a dot pattern (see `vendor/README.md`).
+as the `gpui` crate (and its `gpui_*` helper crates), version 0.3.0, unchanged.
 
 Two of Audious's files are adapted from examples that ship with GPUI, and say so at the top:
 

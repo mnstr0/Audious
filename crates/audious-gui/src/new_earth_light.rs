@@ -55,6 +55,10 @@ const SHADOW: f32 = 0.72;
 const CLOUD_WHITE: f32 = 0.86;
 /// How strongly the side of a cloud facing the sun stands out.
 const CLOUD_RELIEF: f32 = 1.1;
+/// Where the ground is seen flatter than this (1 straight down, 0 along it), this many looks at the
+/// clouds are averaged (see [`edge_stretch`]).
+const FLATTEST: f32 = 0.35;
+const EDGE_LOOKS: usize = 4;
 /// How strongly the sea throws back the sun, how sharply, and the same for its wide sheen.
 const GLINT: (f32, f32) = (1.15, 300.0);
 const SHEEN: (f32, f32) = (0.12, 24.0);
@@ -273,11 +277,16 @@ impl<'a> Light<'a> {
 		let above = CLOUD_HEIGHT / steep.max(0.18);
 		let cloud_place = normalised(plus(place, scaled(direction, -above)));
 		let weather = self.maps.weather;
-		let cloud = weather.clouds(self.under_clouds(cloud_place), patch / steep.max(0.35));
+		let stretch = edge_stretch(patch, steep);
+		let cloud = average_along(cloud_place, direction, stretch, |place| {
+			weather.clouds(self.under_clouds(place), patch / steep.max(FLATTEST))
+		});
 		let shadow = if height > -0.03 {
 			let fall = (CLOUD_HEIGHT / height.max(0.05)).min(LONGEST_SHADOW);
 			let above = normalised(plus(place, scaled(sideways, fall)));
-			let blocks = weather.clouds_roughly(self.under_clouds(above), patch + 0.3 * fall);
+			let blocks = average_along(above, direction, stretch, |place| {
+				weather.clouds_roughly(self.under_clouds(place), patch + 0.3 * fall)
+			});
 			1.0 - SHADOW * blocks
 		} else {
 			1.0
@@ -305,7 +314,10 @@ impl<'a> Light<'a> {
 		let slope = if cloud > 0.01 && height > -0.1 {
 			let step = 0.004 + patch;
 			let towards_sun = normalised(plus(cloud_place, scaled(sideways, step)));
-			cloud - weather.clouds_roughly(self.under_clouds(towards_sun), patch)
+			cloud
+				- average_along(towards_sun, direction, stretch, |place| {
+					weather.clouds_roughly(self.under_clouds(place), patch)
+				})
 		} else {
 			0.0
 		};
@@ -412,6 +424,36 @@ impl SunGlare {
 /// How big the globe is on screen: from its middle to its edge (pixels).
 pub fn globe_radius(camera: Camera) -> f32 {
 	camera.ground_scale(limb_at(camera, 0.0))
+}
+
+/// How much further one look reaches over the ground, away from us, where the ground is seen nearly
+/// flat (`steep`, 1 straight down to 0 along it) than the softness of the clouds makes up for. A look
+/// is `patch` wide (radians); by the globe's edge it covers a strip many times as long. Clouds there
+/// are squeezed finer than the sheet's squares, and would break up into a row of beads.
+fn edge_stretch(patch: f32, steep: f32) -> f32 {
+	// Even right on the edge, a look reaches only as far as the ground takes to curve away.
+	let flattest = patch.sqrt().min(FLATTEST);
+	patch / steep.clamp(flattest, FLATTEST) - patch / FLATTEST
+}
+
+/// The average of what `look` finds along a strip of ground `stretch` long (radians), which runs in
+/// `direction` through `place`.
+fn average_along(
+	place: Vector,
+	direction: Vector,
+	stretch: f32,
+	look: impl Fn(Vector) -> f32,
+) -> f32 {
+	if stretch <= 0.0 {
+		return look(place);
+	}
+	let sum: f32 = (0..EDGE_LOOKS)
+		.map(|k| {
+			let along = (k as f32 + 0.5) / EDGE_LOOKS as f32 - 0.5;
+			look(normalised(plus(place, scaled(direction, along * stretch))))
+		})
+		.sum();
+	sum / EDGE_LOOKS as f32
 }
 
 /// How much air light crosses coming from a place where it stands `height` above the ground (the
@@ -621,5 +663,26 @@ mod tests {
 		assert!((total(0) - 1.0).abs() < 1e-4 && (total(1) - 0.5).abs() < 1e-4);
 		assert!(wide[12 * GLOW_COLUMNS + 24][0] > 0.0);
 		assert_eq!(wide[12 * GLOW_COLUMNS + 25][0], 0.0);
+	}
+
+	#[test]
+	fn clouds_too_fine_for_a_square_are_averaged_by_the_edge() {
+		let patch = 0.004;
+		// Seen from well above, one look is enough, and right on the edge it still ends somewhere.
+		assert_eq!(edge_stretch(patch, 1.0), 0.0);
+		assert_eq!(edge_stretch(patch, FLATTEST), 0.0);
+		assert!(edge_stretch(patch, 0.0) < 0.1);
+
+		// Clouds in stripes, each pair just as long as the ground one square covers there.
+		let steep = 0.1;
+		let stripes = |place: Vector| (place.0 * std::f32::consts::TAU * steep / patch).sin();
+		let stretch = edge_stretch(patch, steep);
+		let strongest = (0..200)
+			.map(|k| {
+				let place = normalised((k as f32 * 0.0005, 0.0, 1.0));
+				average_along(place, (1.0, 0.0, 0.0), stretch, stripes).abs()
+			})
+			.fold(0.0, f32::max);
+		assert!(strongest < 0.5, "stripes show at {strongest}");
 	}
 }

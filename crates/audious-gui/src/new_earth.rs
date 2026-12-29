@@ -63,8 +63,9 @@ const LAND_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.007,
 	bright: 0.014,
 };
+/// In the dark sky a square even two of the screen's steps off shows as a block in the glow.
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
-	dark: 0.008,
+	dark: 0.003,
 	bright: 0.016,
 };
 /// How far from the globe's edge (pixels) the ground's grain stays (see [`crate::earth_grain`]).

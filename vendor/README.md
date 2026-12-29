@@ -4,27 +4,6 @@ Third-party crates kept here with small fixes, used instead of the crates.io cop
 `[patch.crates-io]` in the workspace `Cargo.toml`. Delete a folder (and its patch line) once
 the upstream problem is fixed.
 
-## gpui_renderer_wgpu, gpui_platform_apple and gpui_renderer_d3d11 0.3.0 (dots over gradients)
-
-- **Why:** since 0.3.0, GPUI adds a fixed 4x4 dot pattern ("dithering") to every gradient, to
-  hide steps between close colors. The dots are in the same place each time, so where many
-  see-through gradients overlap they add up. The Earth visualizer lays about 50 on top of each
-  other, and its globe was covered in visible dots.
-- **Change:** `dither_offset` and its use for gradients are gone from `src/shaders.wgsl`
-  (`gpui_renderer_wgpu`: Linux), `src/shaders.metal` (`gpui_platform_apple`: macOS) and
-  `src/shaders.hlsl` (`gpui_renderer_d3d11`: Windows), marked with an `audious patch (dither)`
-  comment. Nothing else is changed. Gradients look as they did in GPUI 0.2.2. The macOS and
-  Windows ones can't be compiled on Linux, where Apple's and Microsoft's shader compilers are
-  missing.
-- **Keep `gpui_platform_apple/Cargo.lock`:** its build script asks Cargo where `gpui` is, from
-  inside that folder. Without the file, Cargo works out all the versions again and may download
-  them.
-- **Licence:** Apache-2.0, see each folder's `LICENSE-APACHE`.
-- **Upgrading:** all three must be the same version as `gpui`, so carry them forward with it.
-- **Remove when:** GPUI can draw a gradient without the pattern. To check: comment out the
-  three lines under `[patch.crates-io]`, run `audious-gui` with the Earth visualizer and look closely at its
-  dark side.
-
 ## symphonia-format-isomp4 0.6.1 and symphonia-codec-aac 0.6.1 (gapless AAC in MP4)
 
 - **Why:** AAC encoders add a short run of warm-up audio before the music (1024 frames from

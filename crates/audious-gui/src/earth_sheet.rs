@@ -16,8 +16,8 @@ use std::cell::Cell;
 use std::{mem, thread};
 
 use gpui::{
-	Background, Bounds, Hsla, Pixels, Rgba, Window, fill, linear_color_stop, linear_gradient,
-	point, px, size,
+	Background, Bounds, Pixels, Rgba, Window, fill, linear_color_stop, linear_gradient, point, px,
+	size,
 };
 
 /// The colour of the sheet at one place: red, green and blue *times* opacity, then opacity, each
@@ -747,12 +747,10 @@ impl Blend {
 			.fold(0.0, f32::max)
 	}
 
-	/// The gradient as GPUI draws it.
+	/// The gradient as GPUI draws it. An even color is drawn as one too: GPUI dithers gradients but
+	/// not plain colors, so a plain square would stand out among its neighbors in the dark.
 	fn background(self) -> Background {
 		let (from, to) = self.colors();
-		if self.plain() {
-			return Hsla::from(from).into();
-		}
 		// GPUI counts a gradient's angle from straight up, clockwise.
 		linear_gradient(
 			self.angle.to_degrees() + 90.0,
@@ -777,14 +775,6 @@ impl Blend {
 			to = without_flare(to, from);
 		}
 		(from, to)
-	}
-
-	/// Whether both ends look the same.
-	fn plain(self) -> bool {
-		self.from
-			.iter()
-			.zip(self.to)
-			.all(|(from, to)| (from - to).abs() < 0.002)
 	}
 }
 
@@ -1097,7 +1087,7 @@ mod tests {
 		let blend = Blend::new([0.1, 0.2, 0.2, 0.3].map(|light| [light, light, light, 1.0]));
 		assert!((blend.angle - std::f32::consts::FRAC_PI_4).abs() < 1e-3);
 		assert!(blend.off_by((0.0, 0.0), [0.2, 0.2, 0.2, 1.0]) < 1e-5);
-		assert!(!blend.plain());
+		assert_ne!(blend.from, blend.to);
 		// A nearly clear end borrows the other's color rather than showing one of its own.
 		let fading = Blend {
 			angle: 0.0,

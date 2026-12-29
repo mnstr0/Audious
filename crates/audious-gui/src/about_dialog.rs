@@ -318,8 +318,7 @@ const NOTICES: &[Notice] = &[
 	},
 	Notice {
 		name: "GPUI (from Zed)",
-		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0, with \
-			a small change to its three renderers (Audious's vendor folder); the \
+		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0; the \
 			text field (ui/text_input.rs) and window frame (ui/window_frame.rs) are adapted \
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",

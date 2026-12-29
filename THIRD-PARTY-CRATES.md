@@ -958,18 +958,18 @@ limitations under the License.
 
 Used by:
 
-- [gpui_platform_apple 0.3.0](https://github.com/zed-industries/gpui)
-- [gpui_renderer_d3d11 0.3.0](https://github.com/zed-industries/gpui)
-- [gpui_renderer_wgpu 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui-macros 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_derive_refineable 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_http_client 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_platform 0.3.0](https://github.com/zed-industries/gpui)
+- [gpui_platform_apple 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_platform_linux 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_platform_macos 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_platform_windows 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_refineable 0.3.0](https://github.com/zed-industries/gpui)
+- [gpui_renderer_d3d11 0.3.0](https://github.com/zed-industries/gpui)
+- [gpui_renderer_wgpu 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_scheduler 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_shared_string 0.3.0](https://github.com/zed-industries/gpui)
 - [gpui_sum_tree 0.3.0](https://github.com/zed-industries/gpui)
