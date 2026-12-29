@@ -89,6 +89,9 @@ pub struct AppState {
 	/// The row just sent to the engine to play, until the engine reports it has started. In
 	/// that gap `now` still describes the previous track, so its index must not be used.
 	starting_row: Option<usize>,
+	/// How far into its track `starting_row` will start. Only used while that is set, because
+	/// `position` still describes the previous track in that gap.
+	starting_position: Duration,
 	/// State of the shuffle random number generator.
 	rng: u64,
 
@@ -439,6 +442,7 @@ impl AppState {
 			playing_playlist: None,
 			queue: Vec::new(),
 			starting_row: None,
+			starting_position: Duration::ZERO,
 			rng: seed(),
 			library: Arc::new(Index::default()),
 			track_lookup: HashMap::new(),
@@ -770,6 +774,7 @@ impl AppState {
 		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
 		self.starting_row = Some(row);
+		self.starting_position = position.unwrap_or(Duration::ZERO);
 		// Before the queue, so its first track starts at the right gain.
 		self.update_replay_gain();
 		if paused {
@@ -1185,7 +1190,7 @@ impl AppState {
 		Some((
 			playlist,
 			row,
-			self.position,
+			self.playing_position().0,
 			self.transport == Transport::Paused,
 		))
 	}
@@ -1288,7 +1293,7 @@ impl AppState {
 		let Some(row) = self.current_row() else {
 			return;
 		};
-		let position_ms = self.position.as_millis() as u64;
+		let position_ms = self.playing_position().0.as_millis() as u64;
 		let Some(p) = self.session.playlists.get_mut(playlist) else {
 			return;
 		};
@@ -1324,6 +1329,8 @@ impl AppState {
 
 	pub fn seek(&mut self, to: Duration) {
 		self.position = to;
+		// If a track is still starting, the engine applies the seek to that one.
+		self.starting_position = to;
 		self.seek_generation += 1;
 		self.send(Command::Seek(to));
 	}
@@ -2039,7 +2046,7 @@ impl AppState {
 		Some(audious_library::settings::Resume {
 			playlist,
 			track,
-			position_ms: self.position.as_millis() as u64,
+			position_ms: self.playing_position().0.as_millis() as u64,
 		})
 	}
 
@@ -2062,6 +2069,21 @@ impl AppState {
 		(self.playing_playlist == Some(playlist))
 			.then(|| self.current_row())
 			.flatten()
+	}
+
+	/// How far into the track on [`Self::playing_row`] playback is, and how long that track is
+	/// (`None` if unknown). While a track is starting, `position` and `duration` still describe
+	/// the one before it, so this gives where the new track will start instead.
+	pub fn playing_position(&self) -> (Duration, Option<Duration>) {
+		let Some(row) = self.starting_row else {
+			return (self.position, self.duration);
+		};
+		let length = self
+			.playing_playlist
+			.and_then(|p| self.session.playlists.get(p)?.tracks.get(row))
+			.and_then(|path| self.track(path))
+			.map(|t| t.duration());
+		(self.starting_position, length)
 	}
 
 	/// The row `playlist` was left on when another playlist started playing, where it will
@@ -2360,7 +2382,7 @@ fn snap_volume(volume: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 
 	#[test]
@@ -2903,6 +2925,16 @@ mod tests {
 		path_at(1.0)
 	}
 
+	/// The engine's report that queue entry `index`, the file `file`, has started.
+	pub(crate) fn track_started(index: usize, file: &str) -> Event {
+		Event::TrackStarted {
+			index,
+			info: Box::new(info(file)),
+			output: output(),
+			path: path(),
+		}
+	}
+
 	#[test]
 	fn path_changed_updates_now_playing() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
@@ -3348,6 +3380,44 @@ mod tests {
 		let length = Duration::from_secs(172);
 		assert_eq!(s.left_position(0), Some((at, Some(length))));
 		assert_eq!(s.left_position(1), None, "B is the one playing now");
+	}
+
+	#[test]
+	fn a_starting_track_does_not_borrow_the_old_tracks_position() {
+		let mut s = playing_a_at_42s(1);
+		let length = Duration::from_secs(100);
+		s.duration = Some(length);
+		let track = |path: &str| Track {
+			path: path.into(),
+			duration_ms: 100_000,
+			..Default::default()
+		};
+		s.set_library(LoadedLibrary::new(Arc::new(Index::new(
+			vec![],
+			vec![track("/m/b.flac"), track("/m/d.flac")],
+		))));
+		let at = Duration::from_secs(42);
+		assert_eq!(s.playing_position(), (at, Some(length)));
+
+		// B starts from the top, even while A's last position updates still arrive.
+		s.play_playlist(1, 0);
+		s.apply_event(Event::Position {
+			position: Duration::from_secs(43),
+			duration: Some(length),
+			underruns: 0,
+		});
+		assert_eq!(s.playing_position(), (Duration::ZERO, Some(length)));
+		let resume = s.resume_point().expect("B is starting");
+		assert_eq!((resume.playlist, resume.position_ms), (1, 0));
+
+		// Going back to A before B was heard: A carries on at 42 s, and B is left at its top.
+		s.play_playlist_from_last_played(0);
+		assert_eq!(s.playing_position(), (at, Some(length)));
+		assert_eq!(s.left_position(1), Some((Duration::ZERO, Some(length))));
+
+		// A seek before the track is heard moves where it will start.
+		s.seek(Duration::from_secs(60));
+		assert_eq!(s.playing_position().0, Duration::from_secs(60));
 	}
 
 	#[test]

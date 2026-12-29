@@ -336,7 +336,10 @@ impl DrawnState {
 			left_row: s.left_row(s.session.active),
 			transport: s.transport,
 			row_fill: match playing_row {
-				Some(_) => seek_step(s.position, s.duration),
+				Some(_) => {
+					let (position, length) = s.playing_position();
+					seek_step(position, length)
+				}
 				None => 0,
 			},
 			left_fill: s
@@ -2472,6 +2475,7 @@ fn follow_strategy(moving_up: bool) -> ScrollStrategy {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::state::tests::track_started;
 	use audious_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
 
@@ -2872,6 +2876,7 @@ mod tests {
 		s.new_playlist("A", vec!["/a".into()]);
 		s.new_playlist("B", vec!["/b".into()]);
 		s.play_playlist(0, 0);
+		s.apply_event(track_started(0, "/a"));
 		s.position = Duration::from_secs(50);
 		s.duration = Some(Duration::from_secs(200));
 		s.session.active = 0;
