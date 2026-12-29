@@ -28,7 +28,8 @@ pub struct Style {
 	pub hollow_knobs: bool,
 	/// The spectrum's bars are stacks of blocks.
 	pub block_spectrum: bool,
-	/// The small covers in track popups are drawn in two of the theme's colors.
+	/// Covers can be drawn in two of the theme's colors: the small ones in track popups and the
+	/// one in the now-playing panel, each if its setting is on.
 	pub two_color_covers: bool,
 }
 

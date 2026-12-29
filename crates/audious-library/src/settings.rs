@@ -32,6 +32,9 @@ pub struct Settings {
 	/// Whether the retro style draws the small covers in track popups in the interface's colors
 	/// rather than their own.
 	pub retro_popup_tint: bool,
+	/// Whether the retro style draws the cover in the now-playing panel in the interface's
+	/// colors rather than its own.
+	pub retro_now_playing_tint: bool,
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.
 	pub output_device: Option<String>,
@@ -754,6 +757,7 @@ impl Default for Settings {
 			retro_ink: None,
 			retro_cover_tint: true,
 			retro_popup_tint: true,
+			retro_now_playing_tint: false,
 			volume: 1.0,
 			output_device: None,
 			exclusive_card: None,
@@ -1411,6 +1415,16 @@ mod tests {
 		let off: Settings = serde_json::from_str(r#"{"retro_cover_tint": false}"#).unwrap();
 		assert!(!off.retro_cover_tint);
 		assert!(off.retro_popup_tint, "the two are separate");
+	}
+
+	#[test]
+	fn the_now_playing_cover_keeps_its_own_colors_by_default_and_in_older_files() {
+		let older: Settings = serde_json::from_str(r#"{"retro_popup_tint": true}"#).unwrap();
+		for settings in [Settings::default(), older] {
+			assert!(!settings.retro_now_playing_tint);
+		}
+		let on: Settings = serde_json::from_str(r#"{"retro_now_playing_tint": true}"#).unwrap();
+		assert!(on.retro_now_playing_tint);
 	}
 
 	#[test]

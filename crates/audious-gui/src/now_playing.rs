@@ -9,10 +9,10 @@ use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, Corners, h_flex, rems_from_px, v_flex};
 use gpui::{
-	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat,
-	ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
-	SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, hsla, img,
-	prelude::FluentBuilder, px,
+	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla, Image,
+	ImageFormat, ImageId, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+	Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+	div, hsla, img, prelude::FluentBuilder, px,
 };
 
 use audious_core::SignalPath;
@@ -45,6 +45,10 @@ pub struct NowPlayingPanel {
 	/// Cover for this path (`None` = the track has no art).
 	art: Option<(PathBuf, Option<Cover>)>,
 	loading: Option<PathBuf>,
+	/// The cover redrawn in the interface's colors, while the retro style's setting asks for it.
+	tinted: Option<TintedCover>,
+	/// The tinted cover being made in the background, if any.
+	tinting: Option<TintKey>,
 	/// What the panel last drew from the app state; used to skip redraws when only the playback
 	/// position changed (about ten times a second while playing).
 	drawn: NowDrawn,
@@ -109,6 +113,33 @@ impl Cover {
 	}
 }
 
+/// What a tinted cover was made from. If any of it changes, the cover is tinted again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TintKey {
+	/// Fingerprint of the cover (see [`Cover::hash`]).
+	cover: u64,
+	/// The copy of the cover that fits the panel (a wider panel may need a bigger one).
+	copy: ImageId,
+	/// The colors the cover's bright and dark parts are drawn in.
+	light: Hsla,
+	dark: Hsla,
+}
+
+/// A cover redrawn in the interface's colors (see [`cover::in_two_colors`]).
+struct TintedCover {
+	key: TintKey,
+	image: Option<Arc<RenderImage>>,
+	/// The blurred copy, drawn behind the lyrics.
+	backdrop: Option<Arc<RenderImage>>,
+}
+
+impl TintedCover {
+	/// Its images on the graphics card.
+	fn into_images(self) -> Vec<Arc<RenderImage>> {
+		self.image.into_iter().chain(self.backdrop).collect()
+	}
+}
+
 /// The parts of the app state this panel shows. If none of these changed, it doesn't need to
 /// redraw.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +200,8 @@ impl NowPlayingPanel {
 			shape: PanelShape::Column { cover: 260.0 },
 			art: None,
 			loading: None,
+			tinted: None,
+			tinting: None,
 			lyrics,
 			lyrics_offered: false,
 			showing_lyrics: false,
@@ -238,6 +271,77 @@ impl NowPlayingPanel {
 			return None;
 		}
 		cover.as_ref()
+	}
+
+	/// Whether the cover is drawn in the interface's colors: the style can, and the user wants it.
+	fn tints_cover(&self, cx: &App) -> bool {
+		cx.theme().style.two_color_covers && self.state.read(cx).settings.retro_now_playing_tint
+	}
+
+	/// Keep the tinted cover up to date with the track, the colors and the size of the cover's
+	/// square (`box_pixels` screen pixels). A new one is made on a background thread, and the
+	/// panel redraws once it is ready. Without a cover to tint, the old one is freed.
+	fn update_tint(&mut self, box_pixels: f32, cx: &mut Context<Self>) {
+		let playing = self.playing_path(cx).filter(|_| self.tints_cover(cx));
+		let source = playing.and_then(|path| {
+			let cover = self.cover_for(&path)?;
+			let copy = cover::for_box(&cover.copies, box_pixels)?.clone();
+			Some((cover.hash, copy, cover.backdrop.clone()))
+		});
+		let Some((hash, copy, backdrop)) = source else {
+			self.tinting = None;
+			self.replace_tinted(None, cx);
+			return;
+		};
+		let (light, dark) = cover::two_colors(cx.theme());
+		let key = TintKey {
+			cover: hash,
+			copy: copy.id,
+			light,
+			dark,
+		};
+		if self.tinted.as_ref().is_some_and(|t| t.key == key) {
+			self.tinting = None;
+			return;
+		}
+		if self.tinting == Some(key) {
+			return;
+		}
+		self.tinting = Some(key);
+		let tint = cx.background_executor().spawn(async move {
+			TintedCover {
+				key,
+				image: cover::in_two_colors(&copy, light, dark),
+				backdrop: backdrop.and_then(|image| cover::in_two_colors(&image, light, dark)),
+			}
+		});
+		cx.spawn(async move |this, cx| {
+			let tinted = tint.await;
+			// Fails if the panel is gone: nothing to show then.
+			let _ = this.update(cx, |this, cx| {
+				if this.tinting != Some(key) {
+					return; // the cover or the colors changed meanwhile
+				}
+				this.tinting = None;
+				this.replace_tinted(Some(tinted), cx);
+				cx.notify();
+			});
+		})
+		.detach();
+	}
+
+	/// Keep `new` as the tinted cover and free the old one on the graphics card.
+	fn replace_tinted(&mut self, new: Option<TintedCover>, cx: &mut App) {
+		if let Some(old) = std::mem::replace(&mut self.tinted, new) {
+			release_cover(old.into_images(), cx);
+		}
+	}
+
+	/// The tinted cover of the track at `playing`. While it is made again in other colors or
+	/// another size, the last one. `None` until the first one is ready.
+	fn tinted_for(&self, playing: &Path) -> Option<&TintedCover> {
+		let hash = self.cover_for(playing)?.hash;
+		self.tinted.as_ref().filter(|t| t.key.cover == hash)
 	}
 
 	/// Use `picked` (`0xRRGGBB`) as the color the Dynamic themes and visualizers are built
@@ -564,6 +668,12 @@ impl Render for NowPlayingPanel {
 		let theme = cx.theme().clone();
 		// Made first: it needs `cx` for its click handler, which reading the state below borrows.
 		let eyedropper = self.eyedropper(cx);
+		let cover_side = match self.shape {
+			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
+		};
+		let cover_pixels = cover_side * window.scale_factor();
+		self.update_tint(cover_pixels, cx);
+		let tints_cover = self.tints_cover(cx);
 		let s = self.state.read(cx);
 		let (Some(now), Some(labels)) = (s.now.as_ref(), s.now_labels()) else {
 			return v_flex()
@@ -589,20 +699,22 @@ impl Render for NowPlayingPanel {
 		let (artist, album) = (labels.artist, labels.album);
 		let playing = s.transport == Transport::Playing;
 
-		let cover_side = match self.shape {
-			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
-		};
 		// When the track has lyrics, clicking the cover shows them in its place and clicking
 		// them shows the cover again. The tooltip is only on the cover, so it doesn't pop up
 		// over lyrics being read. A double-click opens the miniplayer, lyrics or not.
 		let has_lyrics = self.lyrics.read(cx).has_lyrics();
 		let showing_lyrics = has_lyrics && self.showing_lyrics;
 		// Behind the lyrics, a blurred copy of the cover fills the square.
-		let art = if showing_lyrics {
-			self.backdrop_image(&info.path)
-		} else {
-			self.cover_image(&info.path, cover_side * window.scale_factor())
+		let tinted = self.tinted_for(&info.path);
+		let art = match (tints_cover, showing_lyrics) {
+			(true, true) => tinted.and_then(|t| t.backdrop.clone()),
+			(true, false) => tinted.and_then(|t| t.image.clone()),
+			(false, true) => self.backdrop_image(&info.path),
+			(false, false) => self.cover_image(&info.path, cover_pixels),
 		};
+		// The square stays empty for the moment it takes to tint a new cover, rather than
+		// flashing the cover's own colors.
+		let waiting_for_tint = self.tinting.is_some();
 		let fit = if showing_lyrics {
 			ObjectFit::Cover
 		} else {
@@ -654,7 +766,7 @@ impl Render for NowPlayingPanel {
 			.map(|d| match art {
 				Some(image) => d.child(img(ImageSource::Render(image)).size_full().object_fit(fit)),
 				// No cover: a music note, except behind lyrics, where it would get in the way.
-				None if showing_lyrics => d,
+				None if showing_lyrics || waiting_for_tint => d,
 				None => d
 					.text_color(theme.muted_foreground)
 					.text_2xl()

@@ -320,7 +320,9 @@ fn appearance_page(ctx: &Ctx, cx: &App) -> SettingPage {
 		retro_group
 	};
 	let retro_group = if retro {
-		retro_group.item(retro_popup_tint_item(ctx))
+		retro_group
+			.item(retro_popup_tint_item(ctx))
+			.item(retro_now_playing_tint_item(ctx))
 	} else {
 		retro_group
 	};
@@ -418,6 +420,19 @@ fn retro_popup_tint_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Draw the small cover that pops up when the mouse rests on a track in the interface's colors.",
 	)
+}
+
+/// The switch that draws the cover in the now-playing panel in the interface's colors.
+fn retro_now_playing_tint_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.clone());
+	SettingItem::new(
+		"Tint now-playing cover",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.retro_now_playing_tint,
+			move |on, cx| change_retro(&write, cx, |settings| settings.retro_now_playing_tint = on),
+		),
+	)
+	.description("Draw the album cover in the now-playing panel in the interface's colors.")
 }
 
 /// Changes a retro setting and shows the result at once.
