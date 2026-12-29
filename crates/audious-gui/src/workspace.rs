@@ -1080,7 +1080,7 @@ impl Workspace {
 				labels.title.unwrap_or_default().into(),
 				labels.artist.map(|a| format!(" — {a}").into()),
 			),
-			None => ("audious".into(), None),
+			None => (crate::APP_NAME.into(), None),
 		};
 		// Elapsed and total time for the playing track. Elapsed follows the seek slider while
 		// it is dragged.

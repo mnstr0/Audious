@@ -200,7 +200,7 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 
 async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result<Player> {
 	let player = Player::builder("audious")
-		.identity("audious")
+		.identity(crate::APP_NAME)
 		.desktop_entry("audious")
 		.can_quit(true)
 		.can_raise(true)

@@ -104,7 +104,7 @@ use crate::workspace::Workspace;
 
 /// How Windows tells Audious apart from other programs. The same as the macOS app's bundle id.
 const APP_ID: &str = "io.github.mnstr0.audious";
-/// The name systems show for Audious next to its notifications.
+/// The name people see for Audious: in media controls, notifications and the idle toolbar.
 const APP_NAME: &str = "Audious";
 
 fn main() {
