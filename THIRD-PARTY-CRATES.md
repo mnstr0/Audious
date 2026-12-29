@@ -10,7 +10,7 @@ crates) is credited in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 ## Overview
 
-- MIT License: 517 crates
+- MIT License: 519 crates
 - Apache License 2.0: 28 crates
 - BSD 3-Clause "New" or "Revised" License: 24 crates
 - Unicode License v3: 23 crates
@@ -3455,7 +3455,6 @@ Used by:
 - [cfg-if 1.0.5](https://github.com/rust-lang/cfg-if)
 - [rustc-demangle 0.1.28](https://github.com/rust-lang/rustc-demangle)
 - [scoped-tls 1.0.1](https://github.com/alexcrichton/scoped-tls)
-- [socket2 0.6.5](https://github.com/rust-lang/socket2)
 - [stacker 0.1.25](https://github.com/rust-lang/stacker)
 
 ```
@@ -6751,10 +6750,10 @@ SOFTWARE.
 
 Used by:
 
-- [zbus 5.19.0](https://github.com/z-galaxy/zbus/)
-- [zbus 6.6.0](https://github.com/z-galaxy/zbus/)
-- [zbus_macros 5.19.0](https://github.com/z-galaxy/zbus/)
-- [zbus_macros 6.6.0](https://github.com/z-galaxy/zbus/)
+- [zbus 5.19.1](https://github.com/z-galaxy/zbus/)
+- [zbus 6.9.0](https://github.com/z-galaxy/zbus/)
+- [zbus_macros 5.19.1](https://github.com/z-galaxy/zbus/)
+- [zbus_macros 6.9.0](https://github.com/z-galaxy/zbus/)
 - [zbus_names 4.3.5](https://github.com/z-galaxy/zbus/)
 - [zbus_utils 6.2.0](https://github.com/z-galaxy/zbus/)
 - [zbus_xml 5.2.1](https://github.com/z-galaxy/zbus/)
@@ -6959,7 +6958,42 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [zruntime 0.2.4](https://github.com/z-galaxy/zruntime)
+- [zocket 0.2.3](https://github.com/z-galaxy/zocket)
+
+```
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+## MIT License
+
+Used by:
+
+- [zruntime 0.2.5](https://github.com/z-galaxy/zruntime)
 
 ```
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
@@ -8503,11 +8537,13 @@ Used by:
 - [windows-future 0.3.2](https://github.com/microsoft/windows-rs)
 - [windows-implement 0.60.2](https://github.com/microsoft/windows-rs)
 - [windows-interface 0.59.3](https://github.com/microsoft/windows-rs)
+- [windows-link 0.101.0](https://github.com/microsoft/windows-rs)
 - [windows-link 0.2.1](https://github.com/microsoft/windows-rs)
 - [windows-numerics 0.3.1](https://github.com/microsoft/windows-rs)
 - [windows-registry 0.6.1](https://github.com/microsoft/windows-rs)
 - [windows-result 0.4.1](https://github.com/microsoft/windows-rs)
 - [windows-strings 0.5.1](https://github.com/microsoft/windows-rs)
+- [windows-sys 0.101.0](https://github.com/microsoft/windows-rs)
 - [windows-sys 0.61.2](https://github.com/microsoft/windows-rs)
 - [windows-threading 0.2.1](https://github.com/microsoft/windows-rs)
 - [windows-version 0.1.7](https://github.com/microsoft/windows-rs)
