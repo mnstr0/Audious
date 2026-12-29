@@ -9,6 +9,10 @@
 //! through every shade between. Nothing here is painted that color: it all comes out of how much air
 //! the light has crossed (see [`air_crossed`] and [`Light::air`]).
 //!
+//! **Ozone.** A thin layer of ozone high up swallows some green, yellow and red light but hardly any
+//! blue. By day it barely shows. Around sunrise and sunset light crosses it at a slant, and it keeps
+//! the twilight blue (see [`through_ozone`]).
+//!
 //! **Film.** Light adds up without limit here, and is only squeezed into what a screen can show at the
 //! very end (see [`film`]). An exposure is chosen for each picture, as a camera would.
 //!
@@ -33,6 +37,15 @@ use crate::valleys::smoothstep;
 const SCATTERED: Rgb = [0.052, 0.097, 0.221];
 /// How much haze and dust scatter, the same for every color.
 const HAZE: f32 = 0.014;
+/// How much of the red, green and blue light coming straight down the ozone layer swallows, for the
+/// same light as [`SCATTERED`]: the ozone usually overhead (300 Dobson units) times how much each
+/// bit of it takes, from the IUPAC (2004) table in the MPI-Mainz UV/VIS Spectral Atlas.
+const SWALLOWED: Rgb = [0.024, 0.028, 0.002];
+/// How high the middle of the ozone layer is, and between which heights a line of sight passing over
+/// the globe's edge leaves it behind. Measured in [`AIR_HEIGHT`]s, as the air is drawn too deep and
+/// the ozone has to keep its place in it: about 22, 15 and 35 km in the real air.
+const OZONE_HEIGHT: f32 = 2.75;
+const OZONE_ENDS: (f32, f32) = (1.9, 4.4);
 /// How strongly haze throws light forwards, which makes the air burn round a low sun.
 const HAZE_FORWARD: f32 = 0.80;
 /// How much more light there is than what was scattered only once.
@@ -244,6 +257,13 @@ impl<'a> Light<'a> {
 			let height = dot(normalised(place), self.sun);
 			let to_sun = air_crossed(height, self.air_height) * thin;
 			let (added, clear) = self.air(crossed, to_sun, toward_sun);
+			// The light it adds comes in through the ozone and out again. What lies behind the
+			// globe's edge shines through the layer twice.
+			let left = ozone_left((clearance - 1.0) / self.air_height);
+			let view_ozone = left * ozone_crossed(0.0, self.air_height);
+			let sun_ozone = left * ozone_crossed(height, self.air_height);
+			let added = filtered(added, through_ozone(sun_ozone + view_ozone));
+			let clear = filtered(clear, through_ozone(2.0 * view_ozone));
 			return Seen {
 				ground: false,
 				through: [0.0; 3],
@@ -266,7 +286,11 @@ impl<'a> Light<'a> {
 		let crossed = air_crossed(steep, self.air_height) * (1.0 + (-steep * 22.0).exp());
 		let to_sun = air_crossed(height, self.air_height);
 		let (air, clear) = self.air(crossed, to_sun, toward_sun);
-		let sunlight = after_air(to_sun);
+		let view_ozone = ozone_crossed(steep, self.air_height);
+		let sun_ozone = ozone_crossed(height, self.air_height);
+		let air = filtered(air, through_ozone(sun_ozone + view_ozone));
+		let clear = filtered(clear, through_ozone(view_ozone));
+		let sunlight = after_air(to_sun, sun_ozone);
 		// The blue light of the sky itself falls on everything too.
 		let day = smoothstep(-0.12, 0.25, height);
 		let skylight: Rgb = [0.030 * day, 0.048 * day, 0.085 * day];
@@ -310,7 +334,10 @@ impl<'a> Light<'a> {
 
 		// Clouds see a little past the edge of night, through thinner air.
 		let cloud_height = height + 0.05;
-		let cloud_sun = after_air(0.6 * air_crossed(cloud_height, self.air_height));
+		let cloud_sun = after_air(
+			0.6 * air_crossed(cloud_height, self.air_height),
+			ozone_crossed(cloud_height, self.air_height),
+		);
 		let slope = if cloud > 0.01 && height > -0.1 {
 			let step = 0.004 + patch;
 			let towards_sun = normalised(plus(cloud_place, scaled(sideways, step)));
@@ -385,7 +412,10 @@ impl<'a> Light<'a> {
 		}
 		// Next to the globe it shines through the air.
 		let above = (self.camera.clearance(self.true_sun) - 1.0).max(0.0) / self.air_height;
-		let light = after_air(0.5 * air_crossed(0.0, self.air_height) * (-0.6 * above).exp());
+		let light = after_air(
+			0.5 * air_crossed(0.0, self.air_height) * (-0.6 * above).exp(),
+			0.5 * ozone_crossed(0.0, self.air_height) * ozone_left(above),
+		);
 		Some(SunGlare {
 			x,
 			y,
@@ -473,10 +503,37 @@ fn air_crossed(height: f32, air_height: f32) -> f32 {
 	2.0 * along * thicker - above(-height)
 }
 
-/// What is left of sunlight once it has crossed `crossed` of the air. As a camera is set to do, it
-/// takes the light of a sun straight overhead for white.
-fn after_air(crossed: f32) -> Rgb {
-	SCATTERED.map(|scatters| (-(scatters + HAZE) * (crossed - 1.0).max(0.0)).exp())
+/// How much of the ozone layer light crosses when it stands `height` above the ground, counted like
+/// [`air_crossed`]. The layer is high up, so even level light crosses it at a slant, and less of it
+/// than of the air below. Light from under the horizon skims the ground on its way, so it crosses as
+/// much as level light.
+fn ozone_crossed(height: f32, air_height: f32) -> f32 {
+	let height = height.max(0.0);
+	let layer = 1.0 + OZONE_HEIGHT * air_height;
+	1.0 / (1.0 - (1.0 - height * height) / (layer * layer)).sqrt()
+}
+
+/// How much of the ozone layer is still above a place `up` over the ground (in [`AIR_HEIGHT`]s): 1
+/// is all of it.
+fn ozone_left(up: f32) -> f32 {
+	smoothstep(OZONE_ENDS.1, OZONE_ENDS.0, up)
+}
+
+/// What is left of light once it has crossed `crossed` of the ozone layer.
+fn through_ozone(crossed: f32) -> Rgb {
+	SWALLOWED.map(|swallows| (-swallows * crossed).exp())
+}
+
+/// `light` once a share `through` of each of its colors has got through.
+fn filtered(light: Rgb, through: Rgb) -> Rgb {
+	std::array::from_fn(|k| light[k] * through[k])
+}
+
+/// What is left of sunlight once it has crossed `crossed` of the air and `ozone` of the ozone layer.
+/// As a camera is set to do, it takes the light of a sun straight overhead for white.
+fn after_air(crossed: f32, ozone: f32) -> Rgb {
+	let scattered = SCATTERED.map(|scatters| (-(scatters + HAZE) * (crossed - 1.0).max(0.0)).exp());
+	filtered(scattered, through_ozone((ozone - 1.0).max(0.0)))
 }
 
 /// How bright a screen shows `light`: as it is while it is dark, and squeezed more and more towards
@@ -632,11 +689,37 @@ mod tests {
 
 	#[test]
 	fn low_sunlight_turns_orange_and_goes_out() {
-		assert_eq!(after_air(1.0), [1.0; 3]);
-		let [r, g, b] = after_air(air_crossed(0.0, AIR_HEIGHT));
+		let after = |height: f32| {
+			after_air(
+				air_crossed(height, AIR_HEIGHT),
+				ozone_crossed(height, AIR_HEIGHT),
+			)
+		};
+		assert_eq!(after_air(1.0, 1.0), [1.0; 3]);
+		let [r, g, b] = after(0.0);
 		assert!(r > 1.3 * g && g > 2.0 * b);
-		let night = after_air(air_crossed(-0.35, AIR_HEIGHT));
+		let night = after(-0.35);
 		assert!(night.into_iter().all(|light| light < 1e-3));
+	}
+
+	#[test]
+	fn ozone_turns_twilight_blue_but_hardly_shows_at_noon() {
+		// How much bluer white light gets on its way in and out through the ozone.
+		let bluer = |height: f32| {
+			let [r, _, b] = through_ozone(2.0 * ozone_crossed(height, AIR_HEIGHT));
+			b / r
+		};
+		assert!((ozone_crossed(1.0, AIR_HEIGHT) - 1.0).abs() < 1e-3);
+		assert!(bluer(1.0) < 1.05, "noon: {}", bluer(1.0));
+		assert!(bluer(0.0) > 1.3, "twilight: {}", bluer(0.0));
+		// It lies above most of the air, so level light crosses less of it.
+		assert!(ozone_crossed(0.0, AIR_HEIGHT) < air_crossed(0.0, AIR_HEIGHT));
+		// Under the horizon nothing jumps, and above the layer there is none left.
+		assert_eq!(
+			ozone_crossed(-0.1, AIR_HEIGHT),
+			ozone_crossed(0.0, AIR_HEIGHT)
+		);
+		assert_eq!((ozone_left(0.0), ozone_left(5.0)), (1.0, 0.0));
 	}
 
 	#[test]
