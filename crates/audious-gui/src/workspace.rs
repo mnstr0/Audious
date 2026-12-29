@@ -754,6 +754,9 @@ pub struct Workspace {
 	full_visualizer_focus: FocusHandle,
 	/// Times the full-screen visualizer's now-playing card fading in and out.
 	card: CardClock,
+	/// Waits to redraw the card when it starts fading out, and when that is. Like
+	/// `cursor_timer`, replacing it cancels the old one.
+	card_timer: Option<(Instant, Task<()>)>,
 	/// Where the mouse was last seen over the full-screen visualizer, so only a real move
 	/// brings the card back.
 	last_cursor: Option<Point<Pixels>>,
@@ -979,6 +982,7 @@ impl Workspace {
 			full_visualizer: None,
 			full_visualizer_focus: cx.focus_handle(),
 			card: CardClock::default(),
+			card_timer: None,
 			last_cursor: None,
 			card_track: None,
 			cursor_hidden: false,
@@ -1714,7 +1718,12 @@ impl Workspace {
 
 	/// The full-screen visualizer: the visualizer alone, filling the window, and the
 	/// now-playing card over it. A double-click goes back to the normal window.
-	fn render_full_visualizer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_full_visualizer(
+		&mut self,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
+		self.keep_card_moving(window, cx);
 		if self.cursor_hidden {
 			crate::pointer::hide_until_moved(cx);
 		}
@@ -1794,16 +1803,46 @@ impl Workspace {
 		}
 	}
 
+	/// Have the now-playing card drawn again when its look changes next: on the next frame
+	/// while it fades, or after one long wait while it holds still, so a still card doesn't
+	/// redraw the whole window (visualizer included) at every refresh of the monitor.
+	fn keep_card_moving(&mut self, window: &Window, cx: &mut Context<Self>) {
+		let stays = self.state.read(cx).settings.keep_full_screen_info;
+		let now = Instant::now();
+		let wait = match self.card.next_change(now, stays) {
+			Some(wait) if !wait.is_zero() => wait,
+			change => {
+				self.card_timer = None;
+				if change.is_some() {
+					window.request_animation_frame();
+				}
+				return;
+			}
+		};
+		let due = now + wait;
+		// The visualizer redraws the workspace many times a second: keep the timer already
+		// waiting for this moment rather than starting a new one each time.
+		if self.card_timer.as_ref().is_some_and(|(at, _)| *at == due) {
+			return;
+		}
+		let timer = cx.spawn(async move |this, cx| {
+			cx.background_executor().timer(wait).await;
+			// Fails only if the window has closed: nothing to draw then.
+			let _ = this.update(cx, |this, cx| {
+				this.card_timer = None;
+				cx.notify();
+			});
+		});
+		self.card_timer = Some((due, timer));
+	}
+
 	/// The full-screen visualizer's now-playing card, or nothing when no track is playing or
-	/// the card has faded away. While it is fading or showing, asks for the next frame so the
-	/// fade keeps moving. With "Keep track info on screen" on, it never fades away.
+	/// the card has faded away. [`Self::keep_card_moving`] keeps its fades moving. With "Keep
+	/// track info on screen" on, it never fades away.
 	fn render_card(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
 		let s = self.state.read(cx);
 		let stays = s.settings.keep_full_screen_info;
 		let now = Instant::now();
-		if self.card.is_running(now, stays) {
-			window.request_animation_frame();
-		}
 		let opacity = self.card.opacity(now, stays);
 		if opacity <= 0.0 {
 			return None;

@@ -130,11 +130,19 @@ impl CardClock {
 			.map_or(0.0, |elapsed| opacity_after(elapsed, stays))
 	}
 
-	/// Whether the card is still changing at `now`, so more frames are needed: while it
-	/// fades or shows, or for a card that `stays`, only while it fades in.
-	pub fn is_running(&self, now: Instant, stays: bool) -> bool {
-		let end = if stays { FADE } else { lifetime() };
-		self.elapsed(now).is_some_and(|e| e < end)
+	/// How long after `now` the card's look changes next: zero while it fades, the time left
+	/// until it fades out while it holds still, and `None` once it won't change by itself (it
+	/// is gone, or it `stays` and has faded in).
+	pub fn next_change(&self, now: Instant, stays: bool) -> Option<Duration> {
+		let elapsed = self.elapsed(now)?;
+		if elapsed < FADE {
+			Some(Duration::ZERO)
+		} else if stays || elapsed >= lifetime() {
+			None
+		} else {
+			// Zero once the fade-out has begun.
+			Some((FADE + HOLD).saturating_sub(elapsed))
+		}
 	}
 
 	/// When lines too long for the card start sliding (see `slide_from`), or `now` for a
@@ -344,14 +352,14 @@ mod tests {
 		let clock = shown_at(start);
 		assert_eq!(clock.opacity(start, false), 0.0);
 		assert!(about(clock.opacity(start + lifetime(), false), 0.0));
-		assert!(!clock.is_running(start + lifetime(), false));
+		assert_eq!(clock.next_change(start + lifetime(), false), None);
 	}
 
 	#[test]
 	fn a_card_never_shown_is_invisible_and_needs_no_frames() {
 		let clock = CardClock::default();
 		assert_eq!(clock.opacity(Instant::now(), false), 0.0);
-		assert!(!clock.is_running(Instant::now(), false));
+		assert_eq!(clock.next_change(Instant::now(), false), None);
 	}
 
 	#[test]
@@ -433,7 +441,7 @@ mod tests {
 		let now = Instant::now();
 		let mut clock = CardClock::default();
 		clock.wake(now, false);
-		assert!(clock.is_running(now, false));
+		assert_eq!(clock.next_change(now, false), Some(Duration::ZERO));
 		assert!(about(clock.opacity(now + FADE, false), 1.0));
 	}
 
@@ -452,9 +460,29 @@ mod tests {
 	fn a_card_that_stays_needs_frames_only_while_fading_in() {
 		let start = Instant::now();
 		let clock = shown_at(start);
-		assert!(clock.is_running(start + FADE / 2, true));
-		assert!(!clock.is_running(start + FADE, true));
-		assert!(!clock.is_running(start + HOLD, true));
+		assert_eq!(
+			clock.next_change(start + FADE / 2, true),
+			Some(Duration::ZERO)
+		);
+		assert_eq!(clock.next_change(start + FADE, true), None);
+		assert_eq!(clock.next_change(start + HOLD, true), None);
+	}
+
+	#[test]
+	fn a_card_holding_still_needs_no_frames_until_it_fades_out() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let next = |clock: &CardClock, at: Duration| clock.next_change(start + at, false);
+		assert_eq!(next(&clock, FADE / 2), Some(Duration::ZERO), "fading in");
+		assert_eq!(next(&clock, FADE), Some(HOLD), "one long wait");
+		assert_eq!(next(&clock, FADE + HOLD / 3), Some(HOLD - HOLD / 3));
+		assert_eq!(next(&clock, FADE + HOLD), Some(Duration::ZERO));
+		assert_eq!(next(&clock, FADE + HOLD + FADE / 2), Some(Duration::ZERO));
+		assert_eq!(next(&clock, lifetime()), None, "gone");
+		// Moving the mouse while it holds starts the wait again.
+		let moved = FADE + HOLD / 2;
+		clock.wake(start + moved, false);
+		assert_eq!(next(&clock, moved), Some(HOLD));
 	}
 
 	#[test]
@@ -485,7 +513,7 @@ mod tests {
 		let moved = start + lifetime() * 2;
 		clock.wake(moved, true);
 		assert_eq!(clock.opacity(moved, true), 1.0);
-		assert!(!clock.is_running(moved, true));
+		assert_eq!(clock.next_change(moved, true), None);
 	}
 
 	#[test]
