@@ -27,6 +27,7 @@
 //! crate is needed.
 
 use std::f32::consts::TAU;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::lava_lamp::hot_zone_color;
@@ -446,13 +447,14 @@ pub fn level_from_db(db: f32) -> f32 {
 /// sudden cut at each end of the snippet would smear every note across all the bands.
 fn power_spectrum(samples: &[f32]) -> Vec<f32> {
 	let n = samples.len();
+	let tables = FftTables::for_len(n);
 	let mut re: Vec<f32> = samples
 		.iter()
-		.enumerate()
-		.map(|(i, sample)| sample * (0.5 - 0.5 * (TAU * i as f32 / n as f32).cos()))
+		.zip(&tables.window)
+		.map(|(sample, fade)| sample * fade)
 		.collect();
 	let mut im = vec![0.0; n];
-	fft(&mut re, &mut im);
+	fft(&mut re, &mut im, &tables.turns);
 	// A full-scale sine wave, faded by the Hann window, peaks at a quarter of `n`.
 	let full_scale = (n as f32 / 4.0).powi(2);
 	re.iter()
@@ -462,10 +464,38 @@ fn power_spectrum(samples: &[f32]) -> Vec<f32> {
 		.collect()
 }
 
+/// The sines and cosines [`power_spectrum`] needs for one length of audio. They are always the
+/// same, and working them out took about half of its time or more, so they are kept.
+struct FftTables {
+	/// How much of each sample is kept: the Hann window's fade in and out.
+	window: Vec<f32>,
+	/// The sine and cosine of each angle [`fft`] turns by: `k` parts out of the length of a
+	/// full turn, backwards.
+	turns: Vec<(f32, f32)>,
+}
+
+impl FftTables {
+	/// The tables for `n` samples (a power of two).
+	fn for_len(n: usize) -> &'static Self {
+		// One place for each power of two. A `OnceLock` is filled in on its first use and only
+		// read after that, so any thread may use it.
+		static TABLES: [OnceLock<FftTables>; usize::BITS as usize] =
+			[const { OnceLock::new() }; usize::BITS as usize];
+		TABLES[n.trailing_zeros() as usize].get_or_init(|| {
+			let angle = |i: usize| TAU * i as f32 / n as f32;
+			Self {
+				window: (0..n).map(|i| 0.5 - 0.5 * angle(i).cos()).collect(),
+				turns: (0..n / 2).map(|k| (-angle(k)).sin_cos()).collect(),
+			}
+		})
+	}
+}
+
 /// A fast Fourier transform, done in place. `re` and `im` hold the real and imaginary parts of
-/// the numbers; their length must be the same power of two. This is the classic "radix-2"
-/// version: reorder the numbers, then combine them in pairs, fours, eights and so on.
-fn fft(re: &mut [f32], im: &mut [f32]) {
+/// the numbers; their length must be the same power of two, and `turns` the one from the
+/// [`FftTables`] for that length. This is the classic "radix-2" version: reorder the numbers,
+/// then combine them in pairs, fours, eights and so on.
+fn fft(re: &mut [f32], im: &mut [f32], turns: &[(f32, f32)]) {
 	let n = re.len();
 	// Put each number at the position whose binary digits are its own, reversed.
 	let mut j = 0;
@@ -484,9 +514,11 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 	let mut len = 2;
 	while len <= n {
 		let half = len / 2;
-		for k in 0..half {
-			let (sin, cos) = (-TAU * k as f32 / len as f32).sin_cos();
-			for start in (0..n).step_by(len) {
+		// Shorter groups turn in bigger steps, so they skip through the table.
+		let step = n / len;
+		for start in (0..n).step_by(len) {
+			for k in 0..half {
+				let (sin, cos) = turns[k * step];
 				let a = start + k;
 				let b = a + half;
 				let turned_re = re[b] * cos - im[b] * sin;
@@ -844,6 +876,30 @@ mod tests {
 	fn measure_gives_one_value_per_bar() {
 		assert_eq!(measure(&[0.0; 2048], 48_000, 16).len(), 16);
 		assert_eq!(measure(&[0.0; 2048], 48_000, 96).len(), 96);
+	}
+
+	#[test]
+	fn the_spectrum_is_right_at_every_length_in_any_order() {
+		// Lengths take turns, as they do when tracks have different sample rates: each must
+		// use the tables made for it. The expected values come from the plain (slow) sum.
+		for n in [16, 64, 32, 16, 64] {
+			let samples: Vec<f32> = (0..n)
+				.map(|i| (i as f32 * 0.7).sin() + 0.3 * (i as f32 * 2.1).cos())
+				.collect();
+			let power = power_spectrum(&samples);
+			assert_eq!(power.len(), n / 2);
+			for (bin, power) in power.iter().enumerate() {
+				let (mut re, mut im) = (0.0, 0.0);
+				for (i, sample) in samples.iter().enumerate() {
+					let faded = sample * (0.5 - 0.5 * (TAU * i as f32 / n as f32).cos());
+					let (sin, cos) = (-TAU * (bin * i) as f32 / n as f32).sin_cos();
+					re += faded * cos;
+					im += faded * sin;
+				}
+				let expected = (re * re + im * im) / (n as f32 / 4.0).powi(2);
+				assert!((power - expected).abs() < 1e-4, "bin {bin} of {n}");
+			}
+		}
 	}
 
 	#[test]
