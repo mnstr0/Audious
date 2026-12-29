@@ -193,6 +193,10 @@ const RIM_HEIGHTS: [f32; 3] = [RIM_AIR_INSIDE, 2.0, 5.0];
 const RIM_AIR: (f32, f32) = (1.0, 1.6);
 /// The air shown just inside the edge, in front of the ground (the same).
 const RIM_AIR_INSIDE: f32 = 0.5;
+/// How the light of the high air fades in front of the ground (see [`high_air_glow`]): how far in
+/// from the edge it reaches (a share of the globe's radius), and how much of it does. Together they
+/// fade quickly at first and then slowly, as a glow does.
+const RIM_GLOWS: [(f32, f32); 2] = [(0.01, 0.55), (0.034, 0.45)];
 /// How many pieces the strip that tidies the globe's edge is made of (see [`tidy_edge`]).
 const EDGE_PIECES: usize = 288;
 /// How far from the Moon's edge the strip that tidies the globe's edge stays (pixels, see
@@ -789,6 +793,8 @@ fn paint_globe(
 		paint_grain(bounds, hidden, window);
 	});
 	sheets.shown.light.paint(share, window);
+	// Before the city lights, or it would cut a dark strip through their glow over the edge.
+	tidy_edge(&light, sky, colors, window);
 	let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
 	paint_threads(&towns, bounds, exposure, colors, window);
 	window.paint_layer(|window| {
@@ -796,7 +802,6 @@ fn paint_globe(
 		paint_town_glows(&towns, bounds, exposure, colors, window);
 	});
 	paint_towns(&towns, bounds, exposure, colors, window);
-	tidy_edge(&light, sky, colors, window);
 	paint_rim(&light, stretched_unit(sky.sun), colors, window);
 	window.paint_layer(|window| paint_flash(camera, sky.sun, colors, window));
 }
@@ -1133,7 +1138,8 @@ fn tidy_edge(light: &Light, sky: Sky, colors: EarthColors, window: &mut Window) 
 
 /// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for that
 /// stretch of the edge (see [`air_over_edge`]). Each band has the color of the air at its own height, so
-/// a sunrise is orange next to the ground and blue above.
+/// a sunrise is orange next to the ground and blue above. At dusk its light goes on a little way in
+/// front of the ground, so the rim melts into the globe (see [`high_air_glow`]).
 ///
 /// Along the edge each piece of a band has one color. So that no steps show between them, pieces
 /// are cut finer where the color changes quickly (see [`rim_angles`]), and each band is cut in other
@@ -1168,9 +1174,8 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 			[r, b].map(|color| (color + (1.0 - color) * glare) * lit)
 		})
 	};
-	// The color of the air `up` over the edge at `angle`, as strong as it shows there times `alpha`.
-	let color = |angle: f32, up: f32, alpha: f32| {
-		let (color, lit) = air(angle, up);
+	// The color of `air` at `angle`, as strong as it shows there times `alpha`.
+	let color = |angle: f32, (color, lit): (Rgb, f32), alpha: f32| {
 		let [r, g, b] = colors.lit(color);
 		let color = Hsla::from(gpui::Rgba { r, g, b, a: 1.0 });
 		mix(color, hot, glare(angle)).opacity(alpha * lit)
@@ -1191,6 +1196,29 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		];
 		reaches_into(&corners, picture).then_some((corners, smallest_box(&corners)))
 	};
+	// Fade the rim in between two angles: from nothing `far` from the edge to `full` at `near` (shares
+	// of the globe's radius, less than 0 inside it), and on to the edge. It takes at least a pixel, so
+	// that it is soft on a small globe as well.
+	let fade =
+		|(start, end): (f32, f32), (far, near): (f32, f32), full: Hsla, window: &mut Window| {
+			if dark(full) {
+				return;
+			}
+			let middle = (start + end) / 2.0;
+			let far = far.signum() * far.abs().max(hairline);
+			let near = far - far.signum() * (far - near).abs().max(pixel);
+			let Some((corners, bounds)) = strip((start, end), 1.0, 1.0 + far) else {
+				return;
+			};
+			if let Some(path) = fill_path(&[&corners]) {
+				// Straight across the edge, which isn't quite towards the globe's middle: seen off to
+				// one side, the globe's outline is a little oval.
+				let along = at(end, 1.0) - at(start, 1.0);
+				let clear = at(middle, 1.0 + far);
+				let ends = (clear, straight_across(clear, at(middle, 1.0 + near), along));
+				window.paint_path(path, fade_between(bounds, ends, full));
+			}
+		};
 	let angles = rim_angles(look);
 	for (band, (inwards, outwards, alpha)) in RIM_BANDS.into_iter().enumerate() {
 		let (next_in, next_out) = RIM_BANDS
@@ -1202,34 +1230,31 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		for pair in angles.windows(2) {
 			let (start, end) = (pair[0], pair[1]);
 			let middle = (start + end) / 2.0;
-			// How far this end of the band is from the edge, and where it is at full strength:
-			// at least a pixel further on, so that it is soft on a small globe as well.
-			for (far, near) in [(-inwards, -next_in), (outwards, next_out)] {
-				let far = far.signum() * far.abs().max(hairline);
-				let near = far - far.signum() * (far - near).abs().max(pixel);
-				let Some((corners, bounds)) = strip((start, end), 1.0, 1.0 + far) else {
-					continue;
-				};
-				// The band's color is that of the air where it is strongest. In front of the ground,
-				// all the bands have the same.
-				let up = if near < 0.0 {
-					RIM_AIR_INSIDE
-				} else {
-					air_above(near)
-				};
-				let full = color(middle, up, alpha);
-				if dark(full) {
-					continue;
-				}
-				if let Some(path) = fill_path(&[&corners]) {
-					// Straight across the edge, which isn't quite towards the globe's middle: seen
-					// off to one side, the globe's outline is a little oval.
-					let along = at(end, 1.0) - at(start, 1.0);
-					let clear = at(middle, 1.0 + far);
-					let ends = (clear, straight_across(clear, at(middle, 1.0 + near), along));
-					window.paint_path(path, fade_between(bounds, ends, full));
-				}
+			// The band's color is that of the air where it is strongest. In front of the ground,
+			// all the bands have the same.
+			let parts = [
+				(-inwards, -next_in, air(middle, RIM_AIR_INSIDE)),
+				(outwards, next_out, air(middle, air_above(next_out))),
+			];
+			for (far, near, seen) in parts {
+				fade(
+					(start, end),
+					(far, near),
+					color(middle, seen, alpha),
+					window,
+				);
 			}
+		}
+	}
+	// The glow of the high air in front of the ground, all the bands' together: painted one by one,
+	// so many faint layers would show as a pattern of dots.
+	for (layer, (reach, share)) in RIM_GLOWS.into_iter().enumerate() {
+		let angles = moved_on(&angles, layer as f32 / RIM_GLOWS.len() as f32);
+		for pair in angles.windows(2) {
+			let middle = (pair[0] + pair[1]) / 2.0;
+			let glow = high_air_glow(|up| air(middle, up));
+			let color = color(middle, glow, share);
+			fade((pair[0], pair[1]), (-reach, 0.0), color, window);
 		}
 	}
 	// The line is as strong all the way across, so its color can change along the edge instead.
@@ -1240,7 +1265,7 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		let Some((corners, bounds)) = strip((start, end), 1.0 - reach, 1.0 + reach) else {
 			continue;
 		};
-		let [from, to] = [start, end].map(|angle| color(angle, air_above(0.0), alpha));
+		let [from, to] = [start, end].map(|angle| color(angle, air(angle, air_above(0.0)), alpha));
 		if dark(from) && dark(to) {
 			continue;
 		}
@@ -1342,6 +1367,26 @@ fn gradient_between(
 /// [`AIR_HEIGHT`]s. The rim is drawn slimmer than the air, so its colors are closer together.
 fn air_above(reach: f32) -> f32 {
 	RIM_AIR.0 + RIM_AIR.1 * reach / AIR_HEIGHT
+}
+
+/// The light of the high air in front of the ground, just inside the globe's edge, on top of that of
+/// the low air: its color, and how strongly it shows (0 to 1). `air` says how the air looks at each
+/// height (as for [`air_over_edge`]). We see the ground through all of it. By day the low air is as
+/// bright, but at dusk only the high air is still in the sun. Without its light the rim would stop
+/// short at the edge, like a hoop round the globe.
+fn high_air_glow(air: impl Fn(f32) -> (Rgb, f32)) -> (Rgb, f32) {
+	let (_, low_lit) = air(RIM_AIR_INSIDE);
+	let (mut glow, mut clear) = ([0.0; 3], 1.0);
+	// The bands over the edge, laid over each other as they are painted.
+	for (band, (_, _, alpha)) in RIM_BANDS.into_iter().enumerate() {
+		let full_at = RIM_BANDS.get(band + 1).map_or(RIM_LINE.0, |next| next.1);
+		let (color, lit) = air(air_above(full_at));
+		let hides = alpha * (lit - low_lit).max(0.0);
+		glow = std::array::from_fn(|k| glow[k] * (1.0 - hides) + color[k] * hides);
+		clear *= 1.0 - hides;
+	}
+	let shows = 1.0 - clear;
+	(glow.map(|light| light / shows.max(1e-6)), shows)
 }
 
 /// How different two pieces of the rim look, at the height where they differ most. It compares the
@@ -2081,6 +2126,22 @@ mod tests {
 			let step = rim_change(pair[0], pair[1]);
 			assert!(step < 2.5 * RIM_STEP, "{step} between {pair:?}");
 		}
+	}
+
+	#[test]
+	fn the_rims_light_goes_on_in_front_of_the_ground_at_dusk() {
+		// It carries on as strongly as it comes in over the edge.
+		assert!((RIM_GLOWS.iter().map(|(_, share)| share).sum::<f32>() - 1.0).abs() < 1e-6);
+		let inside = |facing: f32| {
+			let (_, low_lit) = air_over_edge(RIM_AIR_INSIDE, facing, 0.5);
+			let (color, shows) = high_air_glow(|up| air_over_edge(up, facing, 0.5));
+			(low_lit, color, shows)
+		};
+		let (low_lit, [red, _, blue], shows) = inside(-0.15);
+		assert!(low_lit < 0.01, "the low air is dark");
+		assert!(shows > 0.05 && red > blue, "{shows} {red} {blue}");
+		assert!(inside(0.5).2 < 0.02, "nothing to add by day");
+		assert!(inside(-0.4).2 < 0.001, "nor at night");
 	}
 
 	#[test]
