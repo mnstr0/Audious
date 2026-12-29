@@ -261,6 +261,9 @@ struct TabColors {
 	fg: Hsla,
 	/// Color of the thin lines on the tab's left and right edges.
 	edge: Hsla,
+	/// Background and text color while the mouse is on the tab.
+	hover_bg: Hsla,
+	hover_fg: Hsla,
 }
 
 /// A selected tab is filled and outlined so it joins the content below; the others are
@@ -271,12 +274,16 @@ fn tab_colors(selected: bool, theme: &Theme) -> TabColors {
 			bg: theme.tab_active,
 			fg: theme.foreground,
 			edge: theme.border,
+			hover_bg: theme.tab_active,
+			hover_fg: theme.foreground,
 		}
 	} else {
 		TabColors {
 			bg: transparent_black(),
 			fg: theme.muted_foreground,
 			edge: theme.border,
+			hover_bg: theme.list_hover,
+			hover_fg: theme.foreground,
 		}
 	}
 }
@@ -284,14 +291,17 @@ fn tab_colors(selected: bool, theme: &Theme) -> TabColors {
 /// A tab being dragged is drawn solid with its edges showing, so it looks picked up and hides
 /// the tabs it slides over.
 fn lifted_tab_colors(selected: bool, theme: &Theme) -> TabColors {
+	let bg = if selected {
+		theme.tab_active
+	} else {
+		theme.tab_bar
+	};
 	TabColors {
-		bg: if selected {
-			theme.tab_active
-		} else {
-			theme.tab_bar
-		},
+		bg,
 		fg: theme.foreground,
 		edge: theme.border,
+		hover_bg: bg,
+		hover_fg: theme.foreground,
 	}
 }
 
@@ -569,9 +579,8 @@ impl RenderOnce for TabBar {
 		}
 
 		let theme = cx.theme();
-		let (bar_bg, border, hover_fg) = (theme.tab_bar, theme.border, theme.foreground);
+		let (bar_bg, border) = (theme.tab_bar, theme.border);
 		let drop_line = theme.primary;
-		let hover_bg = theme.list_hover;
 		let has_suffix = self.suffix.is_some();
 		let can_reorder = self.on_reorder.is_some();
 
@@ -638,9 +647,11 @@ impl RenderOnce for TabBar {
 					.border_l_1()
 					.border_r_1()
 					.border_color(colors.edge)
-					.when(!selected && !lifted, |t| {
-						t.hover(|s| s.bg(hover_bg).text_color(hover_fg))
-					})
+					// Every tab needs a hover style, even the selected one, whose colors don't
+					// change: GPUI only notices the mouse leaving an element that has one.
+					// Without it, a tab that was clicked still counted as hovered after another
+					// tab was selected, and kept its bright text until the mouse moved.
+					.hover(|s| s.bg(colors.hover_bg).text_color(colors.hover_fg))
 					.when(lifted, |t| t.shadow_md().cursor_grabbing())
 					// Every left press might start a drag; `follow_mouse` takes it from here.
 					.when(can_reorder, |t| {
@@ -799,6 +810,22 @@ mod tests {
 		assert_eq!(colors.bg, theme.tab_active);
 		assert_eq!(colors.edge, theme.border);
 		assert_eq!(colors.fg, theme.foreground);
+	}
+
+	#[test]
+	fn hovering_changes_only_tabs_that_are_not_selected_or_lifted() {
+		let theme = theme();
+		for colors in [
+			tab_colors(true, &theme),
+			lifted_tab_colors(true, &theme),
+			lifted_tab_colors(false, &theme),
+		] {
+			assert_eq!(colors.hover_bg, colors.bg);
+			assert_eq!(colors.hover_fg, colors.fg);
+		}
+		let other = tab_colors(false, &theme);
+		assert_eq!(other.hover_bg, theme.list_hover);
+		assert_eq!(other.hover_fg, theme.foreground);
 	}
 
 	/// A press on tab `index` of three tabs 100, 50 and 80 pixels wide, made with the mouse at
