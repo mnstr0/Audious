@@ -1,7 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
 //! Audacious lyrics plugin, its playlist plugins and Search Tool, its file format plugins, its Blur Scope, Silence
-//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
+//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora, foobar2000 and the
 //! PlayStation 3's music visualizers and menu wave), the map
 //! data of the Earth
 //! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, ESA's Hipparcos stars, and JPL's planet positions), the built-in color themes with their licences,
@@ -156,6 +156,19 @@ const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, ano
 	background, and build settings that make the downloads smaller. Only the ideas are borrowed \
 	from the player; no code was copied. The fix for 32-bit stereo FLAC files does come from \
 	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
+
+const FOOBAR_URL: &str = "https://www.foobar2000.org";
+const FOOBAR_TITLE: &str = "foobar2000 by Peter Pawlowski, and its DSD Decoder component \
+	(music player)";
+/// None of foobar2000's code (or its component's) is used, so it is credited here rather than in
+/// [`NOTICES`], which holds the licences of code Audious includes.
+const FOOBAR_TEXT: &str = "How Audious plays DSD files (.dsf), the one-bit sound of Super Audio \
+	CDs, follows foobar2000's DSD Decoder, which is based on the SACD decoder project by Maxim \
+	V. Anisiutkin: the sound is converted to ordinary PCM at 176.4 kHz (192 kHz for DSD made \
+	from 48 kHz), so the volume, ReplayGain and effects work as with any other file. Audious \
+	reads the files with a decoder of its own, written from Sony's description of the format. \
+	Only the ideas are borrowed; no code was copied. Audious is not affiliated with or endorsed \
+	by foobar2000.";
 
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
 const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers \
@@ -494,6 +507,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					SONORA_TITLE,
 					SONORA_TEXT,
 					SONORA_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"foobar-link",
+					FOOBAR_TITLE,
+					FOOBAR_TEXT,
+					FOOBAR_URL,
 					scroll,
 					window,
 					cx,
@@ -1024,6 +1046,17 @@ mod tests {
 		}
 		assert!(PS3_TEXT.contains("no code, shaders, settings or images were copied"));
 		assert!(PS3_TEXT.contains("not affiliated with or endorsed by Sony"));
+	}
+
+	#[test]
+	fn credits_foobar2000_for_its_ideas() {
+		assert_eq!(FOOBAR_URL, "https://www.foobar2000.org");
+		assert!(FOOBAR_TITLE.contains("foobar2000 by Peter Pawlowski"));
+		for part in ["DSD Decoder", "Anisiutkin", "converted to ordinary PCM"] {
+			assert!(FOOBAR_TEXT.contains(part), "{part} is not credited");
+		}
+		assert!(FOOBAR_TEXT.contains("no code was copied"));
+		assert!(FOOBAR_TEXT.contains("not affiliated with or endorsed by foobar2000"));
 	}
 
 	#[test]

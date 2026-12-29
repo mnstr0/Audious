@@ -21,6 +21,7 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 - If the DAC is unplugged, playback pauses; plug it back in and press play to carry on from the same place
 - Lossless: FLAC, ALAC, WAV, AIFF, CAF, AU, WavPack, Monkey's Audio (APE, from version 3.93), True Audio (TTA) and Shorten
 - Lossy: MP3 (and MP1/MP2), AAC, Ogg Vorbis, Opus, WavPack hybrid and ADX; also the audio in M4A/MP4 and MKA/MKV/WebM files
+- DSD: DSF files, converted to PCM at 176.4 or 192 kHz (new)
 
 **Library and playlists**
 
@@ -212,6 +213,7 @@ And takes inspiration from (only the ideas are borrowed; no code was copied):
 - **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock, Ariadne Conill, Thomas Lange, Johan Levin, Maximilian Bogner, Jean-Alexandre Anglès d'Auriac and the other Audacious, BMP and XMMS developers: where lyrics are looked for, playlist import and export, the Audacious import, the Blur Scope and Spectrogram visualizers, Silence Removal, Extra Stereo, which less common file formats to play (WavPack, Monkey's Audio, True Audio, Shorten, AU and ADX, read by Audious's own decoders) and the track notifications on Linux (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
 - **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand: the Spectrum visualizer's bar movement, autosens and Monstercat smoothing.
 - **[Sonora](https://github.com/sonorahq/sonora)** by the Sonora contributors: recovering when the sound card is unplugged, choosing any output of a sound card, showing when PipeWire resamples, a sharper resampling filter, gliding volume and equalizer changes (extended here to mono, extra stereo and ReplayGain), an automatic equalizer preamp, a limiter that sees loud peaks coming, playing MP3s whose header says they are empty, slowing the visualizers down in the background and the build settings for smaller downloads. (Its 32-bit FLAC patch, listed above, is copied code.)
+- **[foobar2000](https://www.foobar2000.org)** by Peter Pawlowski, and its [DSD Decoder](https://www.foobar2000.org/components/view/foo_input_dsd) component, based on the [SACD decoder project](https://sourceforge.net/projects/sacddecoder/) by Maxim V. Anisiutkin: how DSD files are played, by converting them to PCM at 176.4 kHz so that volume, ReplayGain and effects work on them. Audious's DSF reader and converter are its own.
 - **The PlayStation 3's music visualizers and menu background wave** by Sony: the Lines, Ribbons, New Lines, Valleys, Canyons, Earth and New Earth visualizers. No shaders, settings or images were copied either; every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.
 
 Thank you to everyone who builds and maintains them, and to the authors of the many Rust crates Audious is built from (see [Licence](#licence)).

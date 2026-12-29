@@ -320,6 +320,14 @@ written from scratch, so no licence terms apply. They are listed for credit:
   [Sonora](https://github.com/sonorahq/sonora), a music player by the Sonora contributors (GPL,
   version 3). None of Sonora's own code is used. The 32-bit FLAC fix, from its copy of
   Symphonia, is code and is listed under "Symphonia and other MPL-2.0 crates" above.
+- DSD files (`audious-core/src/formats/dsf.rs`, `dsd.rs`): converting DSD to PCM at 176.4 kHz (192
+  kHz for DSD made from 48 kHz), so that volume, ReplayGain and effects work on it, follows
+  [foobar2000](https://www.foobar2000.org) by Peter Pawlowski and its
+  [DSD Decoder](https://www.foobar2000.org/components/view/foo_input_dsd) component, which is based
+  on the [SACD decoder project](https://sourceforge.net/projects/sacddecoder/) by Maxim V.
+  Anisiutkin. None of their code or filters are used: the reader is written from Sony's "DSF File
+  Format Specification", and the filter is Audious's own. Audious is not affiliated with or
+  endorsed by foobar2000.
 - Lines, Ribbons, Valleys and Earth visualizers (`lines.rs`, `silk.rs`, `valleys.rs`,
   `valleys_scenes.rs`, `earth.rs` and the files it uses, such as `earth_light.rs` and
   `earth_shots.rs`), with their Theme and Dynamic versions, New Lines

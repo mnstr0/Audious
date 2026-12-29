@@ -2865,6 +2865,7 @@ mod tests {
 			container: "FLAC".into(),
 			codec: "FLAC".into(),
 			lossless: true,
+			dsd: false,
 			spec: StreamSpec {
 				sample_rate: 44_100,
 				channels: 2,

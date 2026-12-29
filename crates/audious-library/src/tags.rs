@@ -1,11 +1,13 @@
 //! Reading track metadata without decoding audio.
 
+use std::fs::File;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use audious_core::replay_gain;
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::prelude::ItemKey;
 use lofty::probe::Probe;
@@ -18,7 +20,7 @@ use crate::error::{Error, Result, io_err};
 pub const AUDIO_EXTENSIONS: &[&str] = &[
 	"flac", "wav", "wave", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "mp4", "alac", "mka", "mkv",
 	"webm", "wv", "ape", "tta", "shn", "au", "snd", "mp3", "mp2", "mp1", "ogg", "oga", "opus",
-	"aac", "adts", "adx",
+	"aac", "adts", "adx", "dsf",
 ];
 
 pub fn is_audio_file(path: &Path) -> bool {
@@ -298,6 +300,43 @@ fn infer_from_folders(track: &mut Track) {
 	}
 }
 
+/// The music file at `path` with its tags, or `None` if lofty can't read it.
+pub(crate) fn read_tagged_file(path: &Path) -> Option<TaggedFile> {
+	let is_dsf = path
+		.extension()
+		.is_some_and(|extension| extension.eq_ignore_ascii_case("dsf"));
+	if is_dsf {
+		read_dsf_tag(path)
+	} else {
+		Probe::open(path).and_then(|probe| probe.read()).ok()
+	}
+}
+
+/// The largest tag to read from a DSF file, so that a damaged one can't fill the memory.
+const MAX_DSF_TAG_LEN: u64 = 64 << 20;
+
+/// The tag of a DSF file, a format lofty doesn't know. It is an ordinary ID3 tag at the end of
+/// the file, so lofty can read it as if it were an MP3 file with nothing but a tag.
+fn read_dsf_tag(path: &Path) -> Option<TaggedFile> {
+	let mut file = File::open(path).ok()?;
+	// The name of the format, two sizes, and where the tag is (0 if there is none).
+	let mut header = [0; 28];
+	file.read_exact(&mut header).ok()?;
+	let (name, numbers) = header.split_first_chunk::<4>()?;
+	let tag_start = u64::from_le_bytes(*numbers.last_chunk()?);
+	if name != b"DSD " || tag_start == 0 {
+		return None;
+	}
+	file.seek(SeekFrom::Start(tag_start)).ok()?;
+	let mut tag = Vec::new();
+	file.take(MAX_DSF_TAG_LEN).read_to_end(&mut tag).ok()?;
+	let options = ParseOptions::new().read_properties(false);
+	Probe::with_file_type(Cursor::new(tag), FileType::Mpeg)
+		.options(options)
+		.read()
+		.ok()
+}
+
 /// Album artwork.
 #[derive(Debug, Clone)]
 pub struct CoverArt {
@@ -308,7 +347,7 @@ pub struct CoverArt {
 /// Cover art for a track: the embedded front cover (or any embedded picture), else an image file
 /// in the track's folder (`cover.jpg`, `folder.png`, … or the only image there).
 pub fn cover_art(path: &Path) -> Option<CoverArt> {
-	if let Ok(file) = Probe::open(path).and_then(|p| p.read()) {
+	if let Some(file) = read_tagged_file(path) {
 		let pictures = file.tags().iter().flat_map(|t| t.pictures());
 		let best = pictures
 			.clone()
@@ -527,6 +566,77 @@ mod tests {
 		assert_eq!(track.replay_gain.track_gain_db, Some(-7.25));
 		assert_eq!(track.replay_gain.album_peak, Some(0.5));
 		assert_eq!(track.replay_gain.track_peak, None);
+	}
+
+	/// A DSF file with a moment of silence, and `tag` at its end.
+	fn dsf_with_tag(tag: &[u8]) -> Vec<u8> {
+		const SOUND_LEN: u64 = 4096 * 2;
+		let mut file = b"DSD ".to_vec();
+		let tag_start = 92 + SOUND_LEN;
+		for number in [28, tag_start + tag.len() as u64, tag_start] {
+			file.extend(number.to_le_bytes());
+		}
+		file.extend(b"fmt ");
+		file.extend(52u64.to_le_bytes());
+		for number in [1u32, 0, 2, 2, 2_822_400, 1] {
+			file.extend(number.to_le_bytes());
+		}
+		file.extend((4096u64 * 8).to_le_bytes());
+		file.extend(4096u32.to_le_bytes());
+		file.extend([0; 4]);
+		file.extend(b"data");
+		file.extend((SOUND_LEN + 12).to_le_bytes());
+		file.extend([0x69; SOUND_LEN as usize]);
+		file.extend(tag);
+		file
+	}
+
+	#[test]
+	fn dsf_tags_cover_and_lyrics_are_read() {
+		use lofty::config::WriteOptions;
+		use lofty::picture::{MimeType, Picture};
+		use lofty::tag::{TagExt, TagType};
+		let mut tag = Tag::new(TagType::Id3v2);
+		tag.set_title("A Title".into());
+		tag.set_artist("An Artist".into());
+		tag.set_album("An Album".into());
+		tag.set_genre("Jazz".into());
+		tag.set_track(3);
+		tag.insert_text(ItemKey::AlbumArtist, "Several Artists".into());
+		tag.insert_text(ItemKey::ReplayGainTrackGain, "-7.25 dB".into());
+		tag.insert_text(ItemKey::UnsyncLyrics, "[00:01.00]La la".into());
+		let cover = Picture::unchecked(b"the cover".to_vec())
+			.pic_type(PictureType::CoverFront)
+			.mime_type(MimeType::Jpeg)
+			.build();
+		tag.push_picture(cover);
+		let mut bytes = Vec::new();
+		tag.dump_to(&mut bytes, WriteOptions::default())
+			.expect("write tag");
+
+		let dir = tempfile::tempdir().expect("create temp dir");
+		let path = dir.path().join("tagged.DSF");
+		std::fs::write(&path, dsf_with_tag(&bytes)).expect("write test file");
+		let track = read_track(&path).expect("read tagged file");
+		assert_eq!(track.title.as_deref(), Some("A Title"));
+		assert_eq!(track.artist.as_deref(), Some("An Artist"));
+		assert_eq!(track.album.as_deref(), Some("An Album"));
+		assert_eq!(track.genre.as_deref(), Some("Jazz"));
+		assert_eq!(track.album_artist.as_deref(), Some("Several Artists"));
+		assert_eq!(track.track_no, Some(3));
+		assert_eq!(track.replay_gain.track_gain_db, Some(-7.25));
+		assert_eq!(track.sample_rate, Some(176_400));
+		assert_eq!(cover_art(&path).expect("cover").data, b"the cover");
+		assert!(crate::lyrics::find_local(&path).is_some(), "lyrics");
+
+		// Without a tag, or with a damaged one, the file is still a track.
+		for tag in [&b""[..], b"not a tag"] {
+			let path = dir.path().join("untagged.dsf");
+			std::fs::write(&path, dsf_with_tag(tag)).expect("write test file");
+			let track = read_track(&path).expect("read file");
+			assert_eq!((track.title, track.sample_rate), (None, Some(176_400)));
+			assert!(cover_art(&path).is_none());
+		}
 	}
 
 	/// The library and the player read tags with different crates, so check that both understand
