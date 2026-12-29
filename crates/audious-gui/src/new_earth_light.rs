@@ -144,13 +144,9 @@ impl Default for Metering {
 impl Metering {
 	/// The metering `share` (0 to 1) of the way from this picture to `other`, one of the same size.
 	pub fn towards(&self, other: &Metering, share: f32) -> Metering {
-		let light = self.glow.light.iter().zip(&other.glow.light);
 		Metering {
 			exposure: lerp(self.exposure, other.exposure, share),
-			glow: Glow {
-				light: light.map(|(a, b)| blend(*a, *b, share)).collect(),
-				..self.glow
-			},
+			glow: self.glow.towards(&other.glow, share),
 		}
 	}
 }
@@ -216,10 +212,10 @@ impl<'a> Light<'a> {
 			return light;
 		}
 		// Each look here stands for a wide patch, so clouds are averaged over as much.
-		light.apart = size.0 / (GLOW_COLUMNS * GLOW_LOOKS) as f32;
+		light.apart = Glow::apart(size.0);
 		let seen = Glow::looks(camera, size, |x, y| light.look(x, y).seen_over(0.03));
 		let exposure = exposure_for(&seen);
-		let glow = Glow::new(camera, size, &seen, exposure);
+		let glow = Glow::new(camera, size, &seen, exposure, SPILLS_ABOVE);
 		light.metering = Metering { exposure, glow };
 		light.apart = apart;
 		light
@@ -608,7 +604,7 @@ fn exposure_for(seen: &[Rgb]) -> f32 {
 /// The glow that spills from the brightest parts of a picture: how strong it is at places spread
 /// evenly over it, which are blended in between.
 #[derive(Clone, Default)]
-struct Glow {
+pub struct Glow {
 	left: f32,
 	top: f32,
 	/// How far apart the places are (pixels).
@@ -630,8 +626,22 @@ impl Glow {
 		(step, corner)
 	}
 
+	/// How far apart the looks at a picture `width` pixels wide are (see [`Glow::looks`]).
+	pub fn apart(width: f32) -> f32 {
+		width / (GLOW_COLUMNS * GLOW_LOOKS) as f32
+	}
+
+	/// The glow `share` (0 to 1) of the way from this one to `other`, of a picture of the same size.
+	pub fn towards(&self, other: &Glow, share: f32) -> Glow {
+		let light = self.light.iter().zip(&other.light);
+		Glow {
+			light: light.map(|(a, b)| blend(*a, *b, share)).collect(),
+			..*self
+		}
+	}
+
 	/// What `look` sees at each of the places.
-	fn looks(camera: Camera, size: (f32, f32), look: impl Fn(f32, f32) -> Rgb) -> Vec<Rgb> {
+	pub fn looks(camera: Camera, size: (f32, f32), look: impl Fn(f32, f32) -> Rgb) -> Vec<Rgb> {
 		let (step, (left, top)) = Glow::places(camera, size);
 		(0..GLOW_COLUMNS * GLOW_ROWS)
 			.map(|k| {
@@ -648,12 +658,19 @@ impl Glow {
 			.collect()
 	}
 
-	/// The glow of a picture whose light at the places is `seen`, shot at `exposure`.
-	fn new(camera: Camera, size: (f32, f32), seen: &[Rgb], exposure: f32) -> Self {
+	/// The glow of a picture whose light at the places is `seen`, shot at `exposure`, where all
+	/// light above `spills_above` spills over.
+	pub fn new(
+		camera: Camera,
+		size: (f32, f32),
+		seen: &[Rgb],
+		exposure: f32,
+		spills_above: f32,
+	) -> Self {
 		let (step, (left, top)) = Glow::places(camera, size);
 		let spilt: Vec<Rgb> = seen
 			.iter()
-			.map(|light| light.map(|light| (light * exposure - SPILLS_ABOVE).clamp(0.0, 1.8)))
+			.map(|light| light.map(|light| (light * exposure - spills_above).clamp(0.0, 1.8)))
 			.collect();
 		let near = spread(&spread(&spilt, 1), 1);
 		let wide = spread(&spread(&near, 4), 4);
@@ -673,7 +690,7 @@ impl Glow {
 	}
 
 	/// How strong it is at `(x, y)` on screen.
-	fn at(&self, x: f32, y: f32) -> Rgb {
+	pub fn at(&self, x: f32, y: f32) -> Rgb {
 		if self.light.is_empty() {
 			return [0.0; 3];
 		}

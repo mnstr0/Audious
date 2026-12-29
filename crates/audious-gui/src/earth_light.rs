@@ -16,6 +16,9 @@
 //! sunlight, brighter on the side facing the sun, and cast shadows away from it. They turn
 //! warm at sunset (see [`Light::cloud_sunlight`]), while the ground below fades through blue.
 //!
+//! **Glow.** Whatever is too bright for the film, such as sunlit storms and the sun's shine on the
+//! sea, spills a little light over its surroundings (see [`Light::measure_glow`]).
+//!
 //! **Exposure.** Sunlight is thousands of times brighter than a screen. As on film, the
 //! brightest parts are squeezed so they whiten gently instead of cutting off (see [`film`]),
 //! and the exposure adjusts to how bright the view is (see [`Light::exposure`]).
@@ -36,16 +39,20 @@ use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sky::Sky;
 use crate::earth_sky::{flash_place, sun_flash, sun_shows};
 use crate::new_earth_light::{
-	AIR_HEIGHT, air_crossed, air_light, filtered, ozone_crossed, ozone_left, scattered_our_way,
-	through_ozone,
+	AIR_HEIGHT, Glow, air_crossed, air_light, filtered, ozone_crossed, ozone_left,
+	scattered_our_way, through_ozone,
 };
-use crate::valleys::smoothstep;
+use crate::valleys::{lerp, smoothstep};
 
 /// The haze over the globe: how solid it gets at the very edge, and how thick the air is.
 const HAZE: f32 = 0.45;
 const HAZE_THICK: f32 = 0.22;
-/// Haze fainter than this can't be seen, and isn't worked out.
-const LEAST_HAZE: f32 = 0.001;
+/// How solid the thin blue veil of air is that lies over the whole globe, its middle too. Much more
+/// than this makes the land look blurry.
+const THIN_HAZE: f32 = 0.06;
+/// How near the globe's edge (how close the line of sight comes to its middle, 1 at the edge) the
+/// haze starts and ends going over from the light where we look to the light over the edge.
+const EDGE_AIR: (f32, f32) = (0.7, 0.9);
 /// How much of the haze the thickest clouds stand above, seen from straight above. Towards the
 /// globe's edge they sink into it, as we look through more and more air to see them.
 const HAZE_UNDER_CLOUDS: f32 = 0.6;
@@ -90,8 +97,9 @@ const MOONLIGHT: f32 = 0.012;
 const MOONLIT: Rgb = [0.75, 0.9, 1.2];
 /// How brightly sunlit ground is lit, next to the clouds.
 const GROUND: f32 = 1.12;
-/// How much light the ground gets from the blue sky, next to full sunlight.
-const SKY: f32 = 0.07;
+/// How much light the ground and the clouds get from the sky, next to full sunlight. It is blue, so
+/// it is what colors the shadows.
+const SKY: Rgb = [0.041, 0.066, 0.117];
 
 /// How far past the globe's edge its shading reaches (pixels). The light's squares are a few
 /// pixels wide, so with less than this some of the bright ground at the edge would peep out from
@@ -147,6 +155,10 @@ const FLASH_BLOOMS: [(f32, f32); 2] = [(1.0, 0.067), (0.2, 0.285)];
 const FLASH_STREAK: (f32, f32, f32) = (0.45, 0.27, 0.011);
 /// How bright it all is, next to what turns a screen white.
 const FLASH_POWER: f32 = 2.7;
+/// Light above this (after exposure) spills into the glow. How strong that is, next to New Earth's:
+/// its film deepens the shadows, which hides some of it, and this one's doesn't.
+const SPILLS_ABOVE: f32 = 0.4;
+const GLOW: f32 = 0.5;
 /// How quickly bright light whitens on film (see [`film`]), and the brightest light that counts
 /// for the exposure, so the sun's glare alone doesn't darken a picture.
 const FILM_SPEED: f32 = 1.4;
@@ -161,6 +173,8 @@ const EXPOSURE_LIMITS: (f32, f32) = (0.55, 1.9);
 /// darkest sea and bright sand.
 const DARK_GROUND: f32 = 0.012;
 const BRIGHT_GROUND: f32 = 0.45;
+/// Land neither dark nor bright, for which the color of the light on it is worked out.
+const MIDDLE_GROUND: f32 = 0.15;
 
 /// The table of how much sunlight reaches the ground has this many heights of the sun in the
 /// sky, from `LOWEST_SUN` (the sine of its angle) to overhead.
@@ -180,13 +194,22 @@ pub struct Veil {
 /// The same in real brightness, before film squeezes it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct Raw {
-	/// The share of the ground's (or the stars') light that gets through.
-	through: f32,
+	/// The share of the ground's (or the stars') red, green and blue light that gets through.
+	through: Rgb,
 	added: Rgb,
+	/// How much of the ground is land (0 to 1).
+	land: f32,
 	/// The air over it, as a screen shows it: its color and how solid it looks (0 to 1).
 	air: (Rgb, f32),
 	/// How far inside the globe's edge this is: 1 well inside, 0 on the edge and outside.
 	inside: f32,
+}
+
+impl Raw {
+	/// The light that reaches the camera from ground that throws back `ground` of its light.
+	fn seen_over(self, ground: f32) -> Rgb {
+		std::array::from_fn(|k| ground * self.through[k] + self.added[k])
+	}
 }
 
 /// A line of sight from the camera, seen from the round globe.
@@ -240,6 +263,8 @@ pub struct Light<'a> {
 	drift: (f32, f32),
 	sunlight: &'static [Rgb],
 	exposure: f32,
+	/// The glow of all that is too bright, once it is measured (see [`Light::measure_glow`]).
+	glow: Glow,
 	/// How far apart the places are that it is looked at (pixels, see [`Light::look_every`]).
 	apart: f32,
 	/// The colors to draw in.
@@ -274,6 +299,7 @@ impl<'a> Light<'a> {
 			drift: drift.sin_cos(),
 			sunlight: sunlight_table(),
 			exposure: 1.0,
+			glow: Glow::default(),
 			apart: 1.0,
 			colors,
 		}
@@ -292,14 +318,31 @@ impl<'a> Light<'a> {
 		for row in 0..ACROSS {
 			for column in 0..ACROSS {
 				let raw = self.look(at(left, right, column), at(top, bottom, row));
-				let seen = raw.added.map(|added| added + 0.15 * raw.through);
-				sum += brightness(seen).min(BRIGHTEST);
+				sum += brightness(raw.seen_over(MIDDLE_GROUND)).min(BRIGHTEST);
 			}
 		}
 		let average = sum / (ACROSS * ACROSS) as f32;
 		self.exposure = (EXPOSURE_AIM / average.max(1e-3))
 			.powf(EXPOSURE_PULL)
 			.clamp(EXPOSURE_LIMITS.0, EXPOSURE_LIMITS.1);
+	}
+
+	/// The glow that everything too bright in a picture `size` pixels big spills over what is round
+	/// it. That takes thousands of looks, so it is only for work in the background.
+	pub fn measure_glow(&mut self, size: (f32, f32)) -> Glow {
+		let apart = self.apart;
+		// Each look stands for a wide patch, so clouds are averaged over as much.
+		self.apart = Glow::apart(size.0);
+		let seen = Glow::looks(self.camera, size, |x, y| {
+			self.look(x, y).seen_over(MIDDLE_GROUND)
+		});
+		self.apart = apart;
+		Glow::new(self.camera, size, &seen, self.exposure, SPILLS_ABOVE)
+	}
+
+	/// Show `glow` in the picture (see [`Light::measure_glow`]).
+	pub fn set_glow(&mut self, glow: Glow) {
+		self.glow = glow;
 	}
 
 	/// How far past the globe's edge the sheet's shading may show, corners of its squares
@@ -349,21 +392,24 @@ impl<'a> Light<'a> {
 	pub fn veil(&self, x: f32, y: f32) -> Veil {
 		let raw = self.look(x, y);
 		let glare = self.glare(x, y);
-		let shown = |ground: f32| {
-			raw.added
-				.map(|added| film((ground * raw.through + added) * self.exposure))
+		// It ends with the globe: past the edge it would show the sheet's squares in dark space.
+		let glow = self.glow.at(x, y).map(|glow| GLOW * glow * raw.inside);
+		let shown = |ground: f32| -> Rgb {
+			let light = raw.seen_over(ground);
+			std::array::from_fn(|k| film(light[k] * self.exposure + glow[k]))
 		};
 		let (dark, bright) = (shown(DARK_GROUND), shown(BRIGHT_GROUND));
 		let (dark_plain, bright_plain) = (film(DARK_GROUND), film(BRIGHT_GROUND));
 		let contrast = |k: usize| (bright[k] - dark[k]) / (bright_plain - dark_plain);
-		let through = if raw.through >= 1.0 && raw.added == [0.0; 3] {
+		let through = if raw.through == [1.0; 3] && raw.added == [0.0; 3] {
 			1.0
 		} else {
 			(0.35 * contrast(0) + 0.45 * contrast(1) + 0.2 * contrast(2)).clamp(0.0, 1.0)
 		};
-		let lit = self.colors.lit(
-			dark.map(|dark| (dark - through * dark_plain).clamp(0.0, 1.0 - through) * raw.inside),
-		);
+		let tint = self.tint(raw);
+		let lit = self.colors.lit(std::array::from_fn(|k| {
+			(dark[k] - through * dark_plain + tint[k]).clamp(0.0, 1.0 - through) * raw.inside
+		}));
 		let glare = self
 			.colors
 			.lit(GLARE_COLOR.map(|color| glare * color.powf(1.0 - glare)));
@@ -379,6 +425,20 @@ impl<'a> Light<'a> {
 			added,
 			hides: (1.0 - through * (1.0 - solid)).max(most),
 		}
+	}
+
+	/// What the color of the light on land adds to it, as a screen shows it: blue in the shadows,
+	/// where only the sky's light falls. One see-through color lets as much red through as blue, so
+	/// this has to be added. The sea is so dark that the light in the air over it hides its own.
+	fn tint(&self, raw: Raw) -> Rgb {
+		let even = brightness(raw.through);
+		if raw.land <= 0.0 || raw.through == [even; 3] {
+			return [0.0; 3];
+		}
+		let shown = |through: f32| film(MIDDLE_GROUND * through * self.exposure);
+		let plain = shown(even);
+		raw.through
+			.map(|through| raw.land * (shown(through) - plain).max(0.0))
 	}
 
 	/// How strong the sun's glare is at `(x, y)` on screen (0 to 1), its flash by the globe's
@@ -485,8 +545,9 @@ impl<'a> Light<'a> {
 		let overhang = OVERHANG.max(self.apart);
 		if nearest <= 0.0 || clearance >= 1.0 + overhang * pixel {
 			return Raw {
-				through: 1.0,
+				through: [1.0; 3],
 				added: [0.0; 3],
+				land: 0.0,
 				air: ([0.0; 3], 0.0),
 				inside: 0.0,
 			};
@@ -494,10 +555,15 @@ impl<'a> Light<'a> {
 		// Where the line of sight comes nearest to the globe's middle: on its visible edge, right
 		// over the edge, or level with it.
 		let closest = plus(self.camera.round_at, scaled(direction, nearest));
-		let (color, solid) = self.air(clearance, dot(closest, self.sun), dot(direction, self.sun));
 		let last = LAST_HAZE.max(LAST_SQUARES * self.apart * pixel);
 		let inside = smoothstep(1.0, 1.0 - last, clearance);
 		let place = normalised(plus(self.camera.round_at, scaled(direction, sight.hits())));
+		let facing = lerp(
+			dot(place, self.sun),
+			dot(closest, self.sun),
+			smoothstep(EDGE_AIR.0, EDGE_AIR.1, clearance),
+		);
+		let (color, solid) = self.air(clearance, facing, dot(direction, self.sun));
 		// In an eclipse, the air has less light to scatter too.
 		let air = (color, solid * inside * self.uncovered(place));
 		self.ground(place, direction, air, inside)
@@ -509,12 +575,9 @@ impl<'a> Light<'a> {
 	/// towards the sun (1 to -1).
 	fn air(&self, clearance: f32, facing: f32, toward_sun: f32) -> (Rgb, f32) {
 		// The more slantwise we look down, the more air there is in the way. Squaring it keeps the
-		// middle of the globe clear.
+		// middle of the globe clear, but for a thin veil.
 		let steep = (1.0 - clearance * clearance).max(1e-4).sqrt();
-		let solid = HAZE * (1.0 - (-HAZE_THICK * (1.0 / steep - 1.0).powi(2)).exp());
-		if solid < LEAST_HAZE {
-			return ([0.0; 3], 0.0);
-		}
+		let solid = THIN_HAZE + HAZE * (1.0 - (-HAZE_THICK * (1.0 / steep - 1.0).powi(2)).exp());
 		let (color, lit) = air_shown(haze_light(steep, facing), toward_sun);
 		(self.colors.lit(color), solid * lit)
 	}
@@ -529,7 +592,8 @@ impl<'a> Light<'a> {
 		let sun = self.sunlight(up).map(|light| light * uncovered);
 		let facing = up.max(0.0);
 		// Light from the sky, which lasts a little after sunset.
-		let sky = SKY * smoothstep(-0.12, 0.25, up) * uncovered;
+		let day = smoothstep(-0.12, 0.25, up) * uncovered;
+		let sky = SKY.map(|sky| sky * day);
 		let moon = self.full_moon * dot(place, self.moon).max(0.0);
 		let night = NIGHT + MOONLIGHT * moon;
 		// The clouds are a little above the ground, so a slanting look meets them earlier.
@@ -567,7 +631,7 @@ impl<'a> Light<'a> {
 		let solid = thick * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
 		let cloud_sun = self.cloud_sunlight(up).map(|light| light * uncovered);
 		let cloud_light =
-			|k: usize| CLOUD_WHITE * (cloud_sun[k] * relief + sky) + night * MOONLIT[k];
+			|k: usize| CLOUD_WHITE * (cloud_sun[k] * relief + sky[k]) + night * MOONLIT[k];
 		let sea = self.maps.map_or(1.0, |maps| maps.sea(place));
 		let shine = if sea > 0.0 {
 			self.shine(place, direction, sea * shadow * uncovered)
@@ -579,7 +643,8 @@ impl<'a> Light<'a> {
 		let glow = TWILIGHT.map(|color| dusk * color);
 		let (color, haze) = air;
 		Raw {
-			through: ((GROUND * lit * shadow + sky + night) * (1.0 - solid)).min(1.0),
+			through: sky
+				.map(|sky| ((GROUND * lit * shadow + sky + night) * (1.0 - solid)).min(1.0)),
 			added: std::array::from_fn(|k| {
 				cloud_light(k) * solid + (shine[k] + glow[k]) * (1.0 - solid) * inside
 			}),
@@ -587,6 +652,7 @@ impl<'a> Light<'a> {
 				color,
 				haze * (1.0 - HAZE_UNDER_CLOUDS * solid * smoothstep(0.1, 0.55, steep)),
 			),
+			land: 1.0 - sea,
 			inside,
 		}
 	}
@@ -903,7 +969,7 @@ mod tests {
 		for step in -40..=20 {
 			let up = step as f32 / 100.0;
 			let raw = sea(up);
-			let seen = brightness(raw.added) + DARK_GROUND * raw.through;
+			let seen = brightness(raw.seen_over(DARK_GROUND));
 			assert!(seen >= last - 1e-6, "{seen} after {last} at {up}");
 			last = seen;
 			if up < SUNSET {
@@ -1173,5 +1239,49 @@ mod tests {
 		// Away from the bright reflections of the sun and Moon on the sea.
 		let (x, y) = project(c, surface(-0.5, 0.0));
 		assert!(night.veil(x, y).hides > day.veil(x, y).hides);
+	}
+
+	#[test]
+	fn shadows_are_blue_and_sunlit_ground_is_not() {
+		let c = camera_at(0.0);
+		let light = light(c, c.round_at);
+		// Land lit by the sky alone, and by the sun as well.
+		let land = |sunlight: f32| {
+			light.tint(Raw {
+				through: SKY.map(|sky| (sunlight + sky).min(1.0)),
+				land: 1.0,
+				..Raw::default()
+			})
+		};
+		let ([red, _, blue], sunlit) = (land(0.0), land(1.0));
+		assert!(red == 0.0 && blue > 0.02, "{red} {blue}");
+		assert_eq!(sunlit, [0.0; 3]);
+	}
+
+	#[test]
+	fn a_thin_veil_of_day_lies_over_the_middle_of_the_globe() {
+		let c = camera_at(0.0);
+		// Straight down in the middle of the picture, by day and by night.
+		let air = |sun: Vector| light(c, sun).look(c.centre_x, c.centre_y).air;
+		let place = scaled(c.forward, -1.0);
+		let ([red, _, blue], solid) = air(place);
+		assert!(blue > 1.5 * red, "{red} {blue}");
+		assert!(solid > 0.03 && solid <= THIN_HAZE, "{solid}");
+		assert_eq!(air(c.forward).1, 0.0);
+	}
+
+	#[test]
+	fn glow_brightens_the_globe_but_not_the_space_round_it() {
+		let c = camera_at(0.0);
+		let mut light = light(c, c.round_at);
+		let looks = |bright: f32| Glow::looks(c, (800.0, 400.0), |_, _| [bright; 3]);
+		let middle = |light: &Light| brightness(light.veil(c.centre_x, c.centre_y).added);
+		let before = middle(&light);
+		// Nothing spills from a picture the film can hold.
+		light.set_glow(Glow::new(c, (800.0, 400.0), &looks(0.3), 1.0, SPILLS_ABOVE));
+		assert_eq!(middle(&light), before);
+		light.set_glow(Glow::new(c, (800.0, 400.0), &looks(2.0), 1.0, SPILLS_ABOVE));
+		assert!(middle(&light) > before + 0.02);
+		assert_eq!(light.veil(5.0, 5.0), Veil::default());
 	}
 }
