@@ -26,11 +26,11 @@
 use crate::earth_globe::{
 	Camera, Vector, dot, limb_at, normalised, plus, project_far, scaled, stretched_unit,
 };
-use crate::earth_maps::{Ground, Rgb};
+use crate::earth_maps::{Ground, Rgb, blend};
 use crate::earth_sheet::Ink;
 use crate::earth_sky::sun_shows;
 use crate::new_earth_weather::Weather;
-use crate::valleys::smoothstep;
+use crate::valleys::{lerp, smoothstep};
 
 /// How much of the red, green and blue light coming straight down the air's molecules scatter: the
 /// real air's, for light of 640, 550 and 450 millionths of a millimetre.
@@ -123,6 +123,38 @@ struct Seen {
 	added: Rgb,
 }
 
+/// What a camera measures over the whole picture before taking it. That takes thousands of looks, so
+/// frames blend it from pictures measured in the background (see [`Metering::towards`]).
+#[derive(Clone)]
+pub struct Metering {
+	/// How bright the picture is taken: 1 as it comes, more is brighter.
+	exposure: f32,
+	glow: Glow,
+}
+
+impl Default for Metering {
+	fn default() -> Self {
+		Metering {
+			exposure: 1.0,
+			glow: Glow::default(),
+		}
+	}
+}
+
+impl Metering {
+	/// The metering `share` (0 to 1) of the way from this picture to `other`, one of the same size.
+	pub fn towards(&self, other: &Metering, share: f32) -> Metering {
+		let light = self.glow.light.iter().zip(&other.glow.light);
+		Metering {
+			exposure: lerp(self.exposure, other.exposure, share),
+			glow: Glow {
+				light: light.map(|(a, b)| blend(*a, *b, share)).collect(),
+				..self.glow
+			},
+		}
+	}
+}
+
 /// The light in one picture.
 pub struct Light<'a> {
 	camera: Camera,
@@ -136,9 +168,7 @@ pub struct Light<'a> {
 	apart: f32,
 	/// How quickly the air thins out (see [`AIR_HEIGHT`]).
 	air_height: f32,
-	/// How bright the picture is taken: 1 as it comes, more is brighter.
-	exposure: f32,
-	glow: Glow,
+	metering: Metering,
 	/// The sun on screen: its place, how much of it shows, and its color through the air.
 	sun_glare: Option<SunGlare>,
 }
@@ -157,7 +187,8 @@ pub struct SunGlare {
 
 impl<'a> Light<'a> {
 	/// The light for `camera`, with the sun in direction `sun` and the clouds drifted eastwards by
-	/// `drift` (radians), looked at every `apart` pixels, for a picture `size` pixels big.
+	/// `drift` (radians), looked at every `apart` pixels, for a picture `size` pixels big. Without a
+	/// `metering` it is measured here, which is slow.
 	pub fn new(
 		camera: Camera,
 		sun: Vector,
@@ -165,6 +196,7 @@ impl<'a> Light<'a> {
 		drift: f32,
 		apart: f32,
 		size: (f32, f32),
+		metering: Option<Metering>,
 	) -> Self {
 		let radius = globe_radius(camera);
 		let mut light = Light {
@@ -175,16 +207,20 @@ impl<'a> Light<'a> {
 			drift: drift.sin_cos(),
 			apart,
 			air_height: AIR_HEIGHT.max(AIR_SQUARES * apart / radius),
-			exposure: 1.0,
-			glow: Glow::default(),
+			metering: Metering::default(),
 			sun_glare: None,
 		};
 		light.sun_glare = light.sun_in_lens(size);
+		if let Some(metering) = metering {
+			light.metering = metering;
+			return light;
+		}
 		// Each look here stands for a wide patch, so clouds are averaged over as much.
 		light.apart = size.0 / (GLOW_COLUMNS * GLOW_LOOKS) as f32;
 		let seen = Glow::looks(camera, size, |x, y| light.look(x, y).seen_over(0.03));
-		light.exposure = exposure_for(&seen);
-		light.glow = Glow::new(camera, size, &seen, light.exposure);
+		let exposure = exposure_for(&seen);
+		let glow = Glow::new(camera, size, &seen, exposure);
+		light.metering = Metering { exposure, glow };
 		light.apart = apart;
 		light
 	}
@@ -196,7 +232,12 @@ impl<'a> Light<'a> {
 
 	/// The exposure: 1 as it comes, more is brighter.
 	pub fn exposure(&self) -> f32 {
-		self.exposure
+		self.metering.exposure
+	}
+
+	/// What was measured over the whole picture.
+	pub fn metering(&self) -> &Metering {
+		&self.metering
 	}
 
 	/// The sun in the lens, if any of it is in sight.
@@ -207,12 +248,12 @@ impl<'a> Light<'a> {
 	/// The color to paint over whatever is at `(x, y)` on screen.
 	pub fn ink(&self, x: f32, y: f32) -> Ink {
 		let seen = self.look(x, y);
-		let glow = self.glow.at(x, y);
+		let glow = self.metering.glow.at(x, y);
 		let sun = self.sun_glare.map_or([0.0; 3], |sun| sun.at(x, y));
 		let shown = |ground: f32| -> Rgb {
 			std::array::from_fn(|k| {
 				let light = ground * ground * seen.through[k] + seen.added[k];
-				film(light * self.exposure + glow[k] + sun[k])
+				film(light * self.metering.exposure + glow[k] + sun[k])
 			})
 		};
 		let (added, hides): (Rgb, f32) = if seen.ground {
@@ -559,7 +600,7 @@ fn exposure_for(seen: &[Rgb]) -> f32 {
 
 /// The glow that spills from the brightest parts of a picture: how strong it is at places spread
 /// evenly over it, which are blended in between.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Glow {
 	left: f32,
 	top: f32,

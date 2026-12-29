@@ -39,7 +39,7 @@ use crate::earth_maps::{Ground, Rgb, blend};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
 use crate::earth_sky::{paint_moon, paint_planets, paint_stars, paint_sun, sky_at};
 use crate::lines::{eased, unit};
-use crate::new_earth_light::{EarthMaps, Light, SunGlare, globe_radius};
+use crate::new_earth_light::{EarthMaps, Light, Metering, SunGlare, globe_radius};
 use crate::new_earth_shots::{aim, darkness, moment, showing};
 use crate::new_earth_weather::Weather;
 use crate::state::Transport;
@@ -53,7 +53,7 @@ const SETTLE_TIME: Duration = Duration::from_millis(3000);
 const CLOUD_DRIFT: f32 = 0.00035;
 /// The light's sheet is made of at most about this many of its smallest squares, however big the
 /// picture is, and they are never smaller than this (pixels).
-const FINEST_SQUARES: f32 = 80_000.0;
+const FINEST_SQUARES: f32 = 40_000.0;
 const FINEST: f32 = 2.0;
 /// How long a stretch of time (seconds) a sheet is worked out for (see [`crate::earth_sheet`]).
 const STRETCH: f32 = 1.0 / 12.0;
@@ -179,6 +179,8 @@ impl NewEarthScene {
 struct Sheets {
 	land: Sheet,
 	light: Sheet,
+	/// What the camera measured at the start and at the end.
+	metering: [Metering; 2],
 }
 
 /// What a set of sheets is for.
@@ -232,11 +234,20 @@ impl Frame {
 			.max(FINEST)
 	}
 
-	/// The light in it, looked at every `finest` pixels.
-	fn light(self, maps: EarthMaps, finest: f32) -> Light {
+	/// The light in it, looked at every `finest` pixels, with a `metering` if it is known (see
+	/// [`Light::new`]).
+	fn light(self, maps: EarthMaps, finest: f32, metering: Option<Metering>) -> Light {
 		let sun = sky_at(moment(self.scene.time, self.scene.film)).sun;
 		let drift = self.scene.time * CLOUD_DRIFT;
-		Light::new(self.camera(), sun, maps, drift, finest, self.size())
+		Light::new(
+			self.camera(),
+			sun,
+			maps,
+			drift,
+			finest,
+			self.size(),
+			metering,
+		)
 	}
 }
 
@@ -295,9 +306,11 @@ fn work_out(mut sheets: Sheets, frame: Frame, weather: &Weather) -> Sheets {
 			scene: frame.scene.later(share * STRETCH),
 			..frame
 		};
-		frame.light(maps, finest)
+		frame.light(maps, finest, None)
 	});
 	let lights = lights.each_ref();
+	// Copied (they are small), as the lights they belong to end with this function.
+	sheets.metering = [lights[0], lights[2]].map(|light| light.metering().clone());
 	let Frame { bounds, scale, .. } = frame;
 	let inks = Inks::over_time(lights.map(|light| move |x, y| light.ink(x, y)));
 	sheets
@@ -372,7 +385,8 @@ pub fn paint_new_earth(
 		ground: Ground::shared(),
 		weather,
 	};
-	let light = frame.light(maps, frame.finest());
+	let [start, end] = &sheets.shown.metering;
+	let light = frame.light(maps, frame.finest(), Some(start.towards(end, share)));
 	let camera = light.camera();
 	let sky = sky_at(moment(scene.time, scene.film));
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -533,7 +547,7 @@ mod tests {
 		for step in 0..70 {
 			for (width, height) in [(1600.0, 900.0), (500.0, 900.0)] {
 				let frame = frame(step as f32 * 30.0, 3, width, height);
-				let light = frame.light(maps, frame.finest());
+				let light = frame.light(maps, frame.finest(), None);
 				for k in 0..200 {
 					let (x, y) = (unit(k) * width, unit(k + 1000) * height);
 					let ink = light.ink(x, y);
@@ -588,6 +602,34 @@ mod tests {
 		assert!((share - 0.5).abs() < 1e-3 && sheets.next.is_some());
 		let share = sheets.refresh(at(1.25 * STRETCH), &weather);
 		assert!((share - 0.25).abs() < 1e-3);
+	}
+
+	#[test]
+	fn metering_blended_between_two_pictures_is_as_good_as_measured() {
+		let weather = weather();
+		let maps = EarthMaps {
+			ground: Ground::shared(),
+			weather: &weather,
+		};
+		for step in 0..8 {
+			let start = frame(step as f32 * 70.0 + 10.0, 3, 1600.0, 900.0);
+			let at = |share: f32| Frame {
+				scene: start.scene.later(share * STRETCH),
+				..start
+			};
+			let measured = |share: f32| at(share).light(maps, start.finest(), None);
+			let (first, last) = (measured(0.0), measured(1.0));
+			let blended = first.metering().towards(last.metering(), 0.5);
+			let blended = at(0.5).light(maps, start.finest(), Some(blended));
+			let exact = measured(0.5);
+			assert!((blended.exposure() / exact.exposure() - 1.0).abs() < 0.01);
+			for k in 0..200 {
+				let (x, y) = (unit(k) * 1600.0, unit(k + 1000) * 900.0);
+				for (a, b) in blended.ink(x, y).into_iter().zip(exact.ink(x, y)) {
+					assert!((a - b).abs() < 0.01, "{a} instead of {b}");
+				}
+			}
+		}
 	}
 
 	#[test]
