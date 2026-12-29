@@ -183,9 +183,10 @@ const RIM_BANDS: [(f32, f32, f32); 5] = [
 ];
 /// The fine, clear line right on the edge: how far it reaches either way, and how visible it is.
 const RIM_LINE: (f32, f32) = (0.0014, 0.6);
-/// How high up the air is that is looked at, besides the air by the ground, to see where the rim's
-/// look changes (in [`AIR_HEIGHT`]s).
-const RIM_HIGH: f32 = 2.0;
+/// How high up the air is that is looked at to see where the rim's look changes (in
+/// [`AIR_HEIGHT`]s): from just inside the edge to about as high as the rim shows. The higher the
+/// air, the further into the night the sun still lights it.
+const RIM_HEIGHTS: [f32; 3] = [RIM_AIR_INSIDE, 2.0, 4.0];
 /// The air shown right on the edge (in [`AIR_HEIGHT`]s up; the very lowest is almost white), and how
 /// much quicker than in the real air its colors change above that.
 const RIM_AIR: (f32, f32) = (1.0, 1.6);
@@ -1045,13 +1046,10 @@ fn reaches_into(shape: &[Point<Pixels>], picture: Bounds<Pixels>) -> bool {
 }
 
 /// Paint a thin strip of plain space along the globe's edge, so that the edge is a clean curve.
-/// The light's sheet is made of squares and reaches a little past it, which would show as a
-/// zigzag on the night side of a theme's paler space. (In black space it can't be seen.) Left
-/// out by the sun and the Moon, which the strip would cut into.
+/// The light's sheet is made of squares and reaches a little past it, which would show on the night
+/// side as a zigzag, darker than space itself. Left out by the sun and the Moon, which the strip
+/// would cut into.
 fn tidy_edge(light: &Light, sky: Sky, colors: EarthColors, window: &mut Window) {
-	if colors == EarthColors::Natural {
-		return;
-	}
 	let camera = light.camera();
 	let (moon, away) = moon_from(camera, sky);
 	let moon_room = MOON_RADIUS / away + MOON_ROOM / camera.focal;
@@ -1107,27 +1105,48 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		let direction = normalised(plus(place, scaled(camera.round_at, -1.0)));
 		air_over_edge(up, dot(place, sun), dot(direction, sun))
 	};
-	// How the piece at `angle` looks, by the ground and higher up, to see where it changes.
+	// How the piece at `angle` looks at each of the heights, to see where it changes.
 	let look = |angle: f32| {
-		let ([r, _, b], lit) = air(angle, 0.0);
-		let ([high_r, _, high_b], high_lit) = air(angle, RIM_HIGH);
-		[r * lit, b * lit, high_r * high_lit, high_b * high_lit]
+		RIM_HEIGHTS.map(|up| {
+			let ([r, _, b], lit) = air(angle, up);
+			[r * lit, b * lit]
+		})
 	};
 	// Each piece shares its corners exactly with the pieces next to it, so they neither overlap
 	// nor leave gaps, which would show as beads.
 	for pair in rim_angles(look).windows(2) {
 		let (start, end) = (pair[0], pair[1]);
 		let middle = (start + end) / 2.0;
+		// All its bands lie within the widest one.
+		let (inwards, outwards, _) = RIM_BANDS[0];
+		let (inside, outside) = (1.0 - inwards.max(hairline), 1.0 + outwards.max(hairline));
+		let corners = [
+			(start, inside),
+			(end, inside),
+			(end, outside),
+			(start, outside),
+		];
+		if !reaches_into(&corners.map(|(angle, reach)| at(angle, reach)), picture) {
+			continue;
+		}
 		// The rim is drawn over the light's sheet, so it has to whiten in the sun's glare itself.
 		let (x, y) = project(camera, limb_at(camera, middle));
 		let glare = light.glare(x, y);
-		// `None` where it is too dark to see, as all along the night side.
-		let color = |up: f32, alpha: f32| {
+		// The color of the air `up` over the edge, and how strongly it shows.
+		let color = |up: f32| {
 			let (color, lit) = air(middle, up);
 			let [r, g, b] = colors.lit(color);
-			let color = Hsla::from(gpui::Rgba { r, g, b, a: 1.0 });
-			(alpha * lit > 0.002).then(|| mix(color, hot, glare).opacity(alpha * lit))
+			(
+				mix(Hsla::from(gpui::Rgba { r, g, b, a: 1.0 }), hot, glare),
+				lit,
+			)
 		};
+		// `None` where it is too dark to see, as all along the night side.
+		let shown = |(color, lit): (Hsla, f32), alpha: f32| {
+			(alpha * lit > 0.002).then(|| color.opacity(alpha * lit))
+		};
+		// In front of the ground, all the bands have the same color.
+		let inner = color(RIM_AIR_INSIDE);
 		// The part of the rim from one reach to another.
 		let strip = |from: f32, to: f32| {
 			let corners = [
@@ -1151,12 +1170,12 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 				let far = far.signum() * far.abs().max(hairline);
 				let near = far - far.signum() * (far - near).abs().max(pixel);
 				// The band's color is that of the air where it is strongest.
-				let up = if near < 0.0 {
-					RIM_AIR_INSIDE
+				let color = if near < 0.0 {
+					inner
 				} else {
-					air_above(near)
+					color(air_above(near))
 				};
-				if let Some(full) = color(up, alpha)
+				if let Some(full) = shown(color, alpha)
 					&& let Some((path, bounds)) = strip(1.0, 1.0 + far)
 				{
 					// Straight across the edge, which isn't quite towards the globe's middle: seen
@@ -1171,7 +1190,7 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		}
 		let (reach, alpha) = RIM_LINE;
 		let reach = reach.max(hairline);
-		if let Some(full) = color(air_above(0.0), alpha)
+		if let Some(full) = shown(color(air_above(0.0)), alpha)
 			&& let Some((path, _)) = strip(1.0 - reach, 1.0 + reach)
 		{
 			window.paint_path(path, full);
@@ -1252,9 +1271,11 @@ fn air_above(reach: f32) -> f32 {
 /// Where the rim's pieces start and end, as angles round the edge from 0 to a full turn: the
 /// edge is cut into [`RIM_PIECES`], and each of those again where the rim's look changes, so
 /// that pieces next to each other differ by about [`RIM_STEP`] at most.
-fn rim_angles(look: impl Fn(f32) -> [f32; 4]) -> Vec<f32> {
-	let change =
-		|a: [f32; 4], b: [f32; 4]| (0..4).fold(0.0, |most: f32, k| most.max((a[k] - b[k]).abs()));
+fn rim_angles(look: impl Fn(f32) -> [[f32; 2]; 3]) -> Vec<f32> {
+	let change = |a: [[f32; 2]; 3], b: [[f32; 2]; 3]| {
+		let pairs = a.as_flattened().iter().zip(b.as_flattened());
+		pairs.fold(0.0, |most: f32, (a, b)| most.max((a - b).abs()))
+	};
 	let mut angles = vec![0.0];
 	for piece in 0..RIM_PIECES {
 		let start = TAU * piece as f32 / RIM_PIECES as f32;
@@ -1962,17 +1983,19 @@ mod tests {
 		let camera = camera_at(0.0);
 		let sun = surface(1.5, 0.0);
 		let look = |angle: f32| {
-			let ([r, _, b], lit) = air_over_edge(0.0, dot(limb_at(camera, angle), sun), 0.0);
-			[r * lit, b * lit, 0.0, 0.0]
+			RIM_HEIGHTS.map(|up| {
+				let ([r, _, b], lit) = air_over_edge(up, dot(limb_at(camera, angle), sun), 0.0);
+				[r * lit, b * lit]
+			})
 		};
 		let angles = rim_angles(look);
 		assert!(angles[0] == 0.0 && (angles[angles.len() - 1] - TAU).abs() < 1e-3);
-		let looks: Vec<[f32; 4]> = angles
+		let looks: Vec<[[f32; 2]; 3]> = angles
 			.windows(2)
 			.map(|pair| look((pair[0] + pair[1]) / 2.0))
 			.collect();
 		for pair in looks.windows(2) {
-			for (a, b) in pair[0].iter().zip(pair[1]) {
+			for (a, b) in pair[0].as_flattened().iter().zip(pair[1].as_flattened()) {
 				assert!((a - b).abs() < 2.5 * RIM_STEP, "{a} then {b}");
 			}
 		}

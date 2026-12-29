@@ -675,8 +675,9 @@ fn air_shown([by_molecules, by_haze]: AirLight, toward_sun: f32) -> (Rgb, f32) {
 		return ([0.0; 3], 0.0);
 	}
 	// Squeezing each color of light by itself would turn bright air grey. So only the strongest
-	// is, and the others keep their place next to it.
-	let shown = film(most) / lit;
+	// is, and the others keep their place next to it. None may go past the brightest a screen can
+	// show, or the others would catch up with it and turn a fading orange sunset olive green.
+	let shown = (bright / lit).min(1.0);
 	(
 		light.map(|light| shown * (light / most).powf(AIR_DEPTH)),
 		lit,
@@ -976,6 +977,23 @@ mod tests {
 			let (dusk, solid) = light.air(clearance, SUNSET - 0.03, 0.0);
 			assert!(dusk[0] > dusk[2] && solid > 0.0, "orange: {dusk:?}");
 			assert_eq!(light.air(clearance, -0.5, 0.0).1, 0.0);
+		}
+	}
+
+	#[test]
+	fn the_last_light_never_turns_green() {
+		// From sunset into the night, at every height the rim shows.
+		for step in 0..60 {
+			let facing = SUNSET - 0.003 * step as f32;
+			for up in [0.0, 0.5, 1.0, 2.0, 4.0] {
+				let (color, _) = air_over_edge(up, facing, 0.0);
+				assert!(
+					strongest(color) <= 1.0,
+					"{color:?} is past what screens show"
+				);
+			}
+			let ([red, green, _], lit) = air_over_edge(0.5, facing, 0.0);
+			assert!(lit == 0.0 || red > green, "{red} {green} at {facing}");
 		}
 	}
 
