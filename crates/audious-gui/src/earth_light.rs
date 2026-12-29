@@ -40,7 +40,7 @@ use crate::earth_sky::Sky;
 use crate::earth_sky::{flash_place, sun_flash, sun_shows};
 use crate::new_earth_light::{
 	AIR_HEIGHT, Glow, air_crossed, air_light, filtered, ozone_crossed, ozone_left,
-	scattered_our_way, through_ozone,
+	scattered_our_way, sun_past_edge, through_ozone,
 };
 use crate::valleys::{lerp, smoothstep};
 
@@ -133,9 +133,11 @@ const CLOUD_SOFT: f32 = 1.5;
 const SHADOW_SOFT: f32 = 1.5;
 const MOST_SPOTS: f32 = 6.0;
 
-/// The sun's reflection on the sea: how tight its wide shine and its bright middle are, and
-/// how strong each is.
-const SHINE: [(f32, f32); 2] = [(22.0, 0.13), (160.0, 0.42)];
+/// The sun's reflection on the sea, from its wide shine to its dazzling middle: how tight each part
+/// is, and how strong. Together they are as bright as New Earth's (see [`crate::new_earth_light`]),
+/// but fade out more slowly, as waves spread the real one out. One wide bright part alone would be
+/// burnt out nearly to its edge, and look like a white ball.
+const SHINE: [(f32, f32); 3] = [(22.0, 0.13), (110.0, 0.30), (600.0, 0.80)];
 /// The Moon's, at full Moon.
 const MOONSHINE: f32 = 0.006;
 /// How much stronger both get towards the globe's edge, where we look along the water: it is a
@@ -145,7 +147,8 @@ const EDGE_MIRROR: f32 = 2.5;
 /// The sun's glare in the camera's lens: a tight glow and a wide, faint one. For each, how
 /// strong it is at the sun and how far away it has halved (an angle, radians).
 const GLARE_GLOWS: [(f32, f32); 2] = [(0.8, 0.026), (0.16, 0.16)];
-/// The glare's color, and how far from the sun it reaches (radians).
+/// The glare's color out in space, and how far from the sun it reaches (radians). The air turns it
+/// a deeper orange as the sun nears the globe's edge (see [`glare_color`]).
 const GLARE_COLOR: Rgb = [1.0, 0.76, 0.5];
 const GLARE_REACH: f32 = 1.1;
 /// What the flash adds to that as the sun crosses the globe's edge (see [`sun_flash`]): a broad
@@ -249,6 +252,8 @@ pub struct Light<'a> {
 	/// Where the sun really is, and how strong its glare is (0 to 1).
 	true_sun: Vector,
 	glare: f32,
+	/// The color of its glare (see [`glare_color`]).
+	glare_color: Rgb,
 	/// How strong the flash of the sun crossing the globe's edge is (0 to 1), where its middle
 	/// is seen (see [`flash_place`]), and which way is up from the edge there (directions from
 	/// the camera).
@@ -292,6 +297,7 @@ impl<'a> Light<'a> {
 			moon: stretched_unit(moon),
 			true_sun: sun,
 			glare: sun_shows(camera, sun),
+			glare_color: glare_color(camera.clearance(sun) - 1.0),
 			flash: (sun_flash(camera, sun), middle, up),
 			full_moon: (1.0 - dot(sun, moon)) / 2.0,
 			moon_shadow: None,
@@ -410,9 +416,10 @@ impl<'a> Light<'a> {
 		let lit = self.colors.lit(std::array::from_fn(|k| {
 			(dark[k] - through * dark_plain + tint[k]).clamp(0.0, 1.0 - through) * raw.inside
 		}));
-		let glare = self
-			.colors
-			.lit(GLARE_COLOR.map(|color| glare * color.powf(1.0 - glare)));
+		let glare = self.colors.lit(
+			self.glare_color
+				.map(|color| glare * color.powf(1.0 - glare)),
+		);
 		// The air lies over the ground, and the glare over everything, in the lens itself.
 		let (air, solid) = raw.air;
 		let added: Rgb = std::array::from_fn(|k| {
@@ -705,6 +712,14 @@ impl<'a> Light<'a> {
 	}
 }
 
+/// The color of the glare of a sun seen `above` the globe's edge (Earth radii). Only the color
+/// changes: how strong the glare is doesn't depend on it.
+fn glare_color(above: f32) -> Rgb {
+	let light = sun_past_edge(above.max(0.0) / AIR_HEIGHT, AIR_HEIGHT);
+	let most = strongest(light);
+	std::array::from_fn(|k| GLARE_COLOR[k] * light[k] / most)
+}
+
 /// How far towards the sun the cloud is whose shadow falls on a place (Earth radii) where the sun
 /// is `up` in the sky (the sine of its angle): the lower the sun, the further.
 fn shadow_reach(up: f32) -> f32 {
@@ -995,11 +1010,27 @@ mod tests {
 		};
 		let overhead = shine(1.0);
 		assert!(
-			(overhead - SHINE[0].1 - SHINE[1].1).abs() < 1e-3,
+			(overhead - SHINE.iter().map(|(_, bright)| bright).sum::<f32>()).abs() < 1e-3,
 			"{overhead}"
 		);
 		assert!(shine(0.7) > overhead && shine(0.7) < 1.1 * overhead);
 		assert!(shine(0.2) > 2.0 * overhead, "{}", shine(0.2));
+	}
+
+	#[test]
+	fn the_suns_glare_turns_orange_towards_the_globes_edge() {
+		let redness = |above: f32| {
+			let [red, _, blue] = glare_color(above);
+			assert!((red - GLARE_COLOR[0]).abs() < 1e-6, "just as strong");
+			red / blue
+		};
+		let in_space = GLARE_COLOR[0] / GLARE_COLOR[2];
+		assert!((redness(0.2) - in_space).abs() < 0.01);
+		assert!(redness(0.0) > 1.5 * in_space, "{}", redness(0.0));
+		for step in 0..50 {
+			let above = step as f32 / 1000.0;
+			assert!(redness(above) >= redness(above + 0.001));
+		}
 	}
 
 	#[test]

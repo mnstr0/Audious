@@ -75,17 +75,17 @@ const GRAIN_MARGIN: f32 = 4.0;
 const SEA: Rgb = [0.020, 0.045, 0.115];
 const SHALLOWS: Rgb = [0.028, 0.085, 0.165];
 /// Land right at the globe's edge, where the soft colors stop short.
-const PLAIN_LAND: Rgb = [0.25, 0.26, 0.15];
+pub const PLAIN_LAND: Rgb = [0.25, 0.26, 0.15];
 /// Dry grassland, near-desert, sand and the palest dunes, and how strongly each is painted: the
 /// ground's own texture shows through.
-const DRY: [(Rgb, f32); 4] = [
+pub const DRY: [(Rgb, f32); 4] = [
 	([0.52, 0.42, 0.26], 0.20),
 	([0.67, 0.51, 0.33], 0.20),
 	([0.82, 0.64, 0.43], 0.22),
 	([0.91, 0.76, 0.55], 0.30),
 ];
 /// Hills, highlands and high mountains, the same way.
-const HEIGHTS: [(Rgb, f32); 3] = [
+pub const HEIGHTS: [(Rgb, f32); 3] = [
 	([0.30, 0.25, 0.14], 0.18),
 	([0.40, 0.31, 0.20], 0.26),
 	([0.47, 0.38, 0.28], 0.38),
@@ -340,7 +340,7 @@ fn land_ink(camera: Camera, x: f32, y: f32, finest: f32, ground: &Ground) -> Ink
 
 /// The land at `place`, whose climate's color is `climate`, as a satellite's camera sees it: deeper
 /// and less yellow than from nearby, and red in the middle of Australia.
-fn land_color(climate: Rgb, place: Vector) -> Rgb {
+pub fn land_color(climate: Rgb, place: Vector) -> Rgb {
 	let [r, g, b] = climate;
 	// Forest is darkest; bare ground keeps its brightness.
 	let green = smoothstep(0.0, 0.08, g - r);

@@ -61,6 +61,7 @@ use crate::earth_sky::{
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
 use crate::lines::eased;
+use crate::new_earth;
 use crate::new_earth_light::AIR_HEIGHT;
 use crate::state::Transport;
 use crate::valleys::smoothstep;
@@ -221,6 +222,8 @@ pub enum EarthColors {
 
 /// The colors (see [`Rgb`]) of dry grassland, near-desert, bare sand and the palest dunes, and how
 /// strongly each is painted: see-through, so the ground's texture and the hills show in the desert.
+/// These are for the theme's and cover's colors, which only take how light they are. Earth's own
+/// colors are the deeper ones of [`crate::new_earth`], as a satellite sees them.
 const DRY: [(Rgb, f32); 4] = [
 	([0.50, 0.42, 0.24], 0.4),
 	([0.66, 0.51, 0.31], 0.42),
@@ -314,6 +317,38 @@ impl EarthColors {
 		};
 		let color = color.to_rgb();
 		[color.r, color.g, color.b]
+	}
+
+	/// The land at `place`, whose climate's color is `climate`.
+	fn land(self, climate: Rgb, place: Vector) -> Rgb {
+		match self {
+			EarthColors::Natural => new_earth::land_color(climate, place),
+			_ => self.ground(climate),
+		}
+	}
+
+	/// Land with no map to say what it is like.
+	fn plain_land(self) -> Rgb {
+		match self {
+			EarthColors::Natural => new_earth::PLAIN_LAND,
+			_ => self.ground(PLAIN_LAND),
+		}
+	}
+
+	/// The dry land's real colors, and how strongly each is painted (see [`DRY`]).
+	fn dry(self) -> [(Rgb, f32); 4] {
+		match self {
+			EarthColors::Natural => new_earth::DRY,
+			_ => DRY,
+		}
+	}
+
+	/// The same for the heights (see [`HEIGHTS`]).
+	fn heights(self) -> [(Rgb, f32); 3] {
+		match self {
+			EarthColors::Natural => new_earth::HEIGHTS,
+			_ => HEIGHTS,
+		}
 	}
 
 	/// The light `added` by the clouds, the sea and the sun's glare (see
@@ -917,7 +952,7 @@ fn work_out(mut sheets: Sheets, seen: Seen, sky: Sky, maps: Option<&Maps>) -> Sh
 /// Paint the whole globe as plain land. It shows only right at the globe's edge, where the sheet
 /// of land stops short (see [`place_seen`]), and until the maps are ready.
 fn paint_plain_land(camera: Camera, colors: EarthColors, window: &mut Window) {
-	let [r, g, b] = colors.ground(PLAIN_LAND);
+	let [r, g, b] = colors.plain_land();
 	if let Some(path) = fill_path(&[&disc_outline(camera)]) {
 		window.paint_path(path, gpui::Rgba { r, g, b, a: 1.0 });
 	}
@@ -942,7 +977,7 @@ fn land_ink(
 		return [0.0; 4];
 	};
 	let shows = smoothstep(0.05, 0.3, camera.facing(place));
-	let [r, g, b] = colors.ground(maps.ground(place)).map(|c| c * shows);
+	let [r, g, b] = colors.land(maps.ground(place), place).map(|c| c * shows);
 	[r, g, b, shows]
 }
 
@@ -989,14 +1024,14 @@ fn paint_land_layers(camera: Camera, sun: Vector, colors: EarthColors, window: &
 		}
 		paint_shapes(shapes, (0.0, 0.0), color, window);
 	};
-	for (outlines, (color, alpha)) in map.heights.iter().zip(HEIGHTS) {
+	for (outlines, (color, alpha)) in map.heights.iter().zip(colors.heights()) {
 		slopes(
 			&layer_shapes(camera, outlines),
 			painted(color, alpha),
 			window,
 		);
 	}
-	for (outlines, (color, alpha)) in map.dry.iter().zip(DRY) {
+	for (outlines, (color, alpha)) in map.dry.iter().zip(colors.dry()) {
 		let shapes = layer_shapes(camera, outlines);
 		paint_shapes(&shapes, (0.0, 0.0), painted(color, alpha), window);
 	}
@@ -2076,6 +2111,24 @@ mod tests {
 		assert_eq!(theme.lit([0.5; 3]), [0.5; 3]);
 		let [r, _, b] = theme.lit([0.4, 0.1, 0.0]);
 		assert!(b > r, "an orange sunset turns the theme's blue");
+	}
+
+	#[test]
+	fn only_earths_own_colors_get_the_satellites_deeper_land() {
+		let theme = EarthColors::Theme {
+			band: hsla(0.0, 0.0, 0.1, 1.0),
+			accent: hsla(0.6, 0.8, 0.5, 1.0),
+		};
+		let place = |longitude: f32, latitude: f32| {
+			map_place(longitude.to_radians(), latitude.to_radians())
+		};
+		let (forest, amazon) = ([0.17, 0.25, 0.08], place(-62.0, -5.0));
+		let light = |color: Rgb| color.iter().sum::<f32>();
+		assert!(light(EarthColors::Natural.land(forest, amazon)) < 0.8 * light(forest));
+		assert_eq!(theme.land(forest, amazon), theme.ground(forest));
+		// The red middle of Australia.
+		let [red, green, _] = EarthColors::Natural.land([0.42, 0.41, 0.22], place(131.0, -25.0));
+		assert!(red > 1.5 * green, "{red} {green}");
 	}
 
 	#[test]

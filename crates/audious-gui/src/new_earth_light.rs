@@ -425,15 +425,12 @@ impl<'a> Light<'a> {
 		}
 		// Next to the globe it shines through the air.
 		let above = (self.camera.clearance(self.true_sun) - 1.0).max(0.0) / self.air_height;
-		let light = after_air(
-			0.5 * air_crossed(0.0, self.air_height) * (-0.6 * above).exp(),
-			0.5 * ozone_crossed(0.0, self.air_height) * ozone_left(above),
-		);
+		let light = sun_past_edge(above, self.air_height);
 		Some(SunGlare {
 			x,
 			y,
 			shows,
-			color: std::array::from_fn(|k| SUN_COLOR[k] * light[k].powf(0.6)),
+			color: std::array::from_fn(|k| SUN_COLOR[k] * light[k]),
 			unit,
 		})
 	}
@@ -578,6 +575,16 @@ pub fn filtered(light: Rgb, through: Rgb) -> Rgb {
 fn after_air(crossed: f32, ozone: f32) -> Rgb {
 	let scattered = SCATTERED.map(|scatters| (-(scatters + HAZE) * (crossed - 1.0).max(0.0)).exp());
 	filtered(scattered, through_ozone((ozone - 1.0).max(0.0)))
+}
+
+/// What is left of the light of a sun seen `above` the globe's edge (in air heights, `air_height`
+/// each), as its glare shows it: next to the edge it shines through the air, and turns orange.
+pub fn sun_past_edge(above: f32, air_height: f32) -> Rgb {
+	let light = after_air(
+		0.5 * air_crossed(0.0, air_height) * (-0.6 * above).exp(),
+		0.5 * ozone_crossed(0.0, air_height) * ozone_left(above),
+	);
+	light.map(|light| light.powf(0.6))
 }
 
 /// How bright a screen shows `light`: as it is while it is dark, and squeezed more and more towards
