@@ -38,6 +38,8 @@ pub struct TrackInfo {
 	/// True if the codec stores the audio exactly (PCM, FLAC, ALAC, WavPack...). False for lossy codecs
 	/// (MP3, AAC, Vorbis, Opus) and for any codec we don't recognise.
 	pub lossless: bool,
+	/// True for DSD, which is stored exactly but has to be converted to PCM to be played.
+	pub dsd: bool,
 	pub spec: StreamSpec,
 	pub duration: Option<Duration>,
 	/// Total samples per channel (audio frames) in the track, if the file says.
@@ -142,6 +144,7 @@ impl Decoder {
 			bits_per_sample: params.bits_per_sample,
 		};
 		let lossless = is_lossless(params.codec);
+		let dsd = params.codec == formats::samples::CODEC_ID_DSD;
 		let container = stream.reader.format_info().long_name.to_string();
 		let codec = stream.decoder.codec_info().long_name.to_string();
 
@@ -156,6 +159,7 @@ impl Decoder {
 				container,
 				codec,
 				lossless,
+				dsd,
 				spec,
 				duration,
 				total_frames,
@@ -641,6 +645,7 @@ fn is_lossless(codec: AudioCodecId) -> bool {
 		CODEC_ID_TTA,
 		CODEC_ID_TRUEHD,
 		formats::samples::CODEC_ID_SHORTEN,
+		formats::samples::CODEC_ID_DSD,
 	]
 	.contains(&codec);
 	linear_pcm || lossless_compressed

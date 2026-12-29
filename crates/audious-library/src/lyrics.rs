@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use lofty::file::TaggedFileExt;
 use lofty::prelude::ItemKey;
-use lofty::probe::Probe;
+
+use crate::tags::read_tagged_file;
 
 /// One line of lyrics.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,10 +76,14 @@ pub fn find_local(path: &Path) -> Option<Lyrics> {
 
 /// Lyrics stored in the music file's tags.
 fn embedded(path: &Path) -> Option<Vec<LyricLine>> {
-	let file = Probe::open(path).and_then(|p| p.read()).ok()?;
+	let file = read_tagged_file(path)?;
 	file.tags()
 		.iter()
-		.filter_map(|tag| tag.get_string(ItemKey::Lyrics))
+		.filter_map(|tag| {
+			// ID3 tags (MP3, DSF) only have the second kind. It can hold timestamps all the same.
+			tag.get_string(ItemKey::Lyrics)
+				.or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
+		})
 		.map(parse)
 		.find(|lines| !lines.is_empty())
 }

@@ -29,6 +29,10 @@
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
 //!   the band, the wax color halfway up, and cool at the top. Tracks without a cover use the
 //!   Theme Spectrum colors.
+//! - **Spectrogram**: the last seconds of music as a scrolling picture, bass at the bottom and
+//!   treble at the top, glowing where it was loud (see [`crate::spectrogram`]). **Theme
+//!   Spectrogram** and **Dynamic Spectrogram** draw it in the colors of Theme and Dynamic
+//!   Spectrum.
 //! - **Lines**: a broad silk of fine, glowing threads sweeping through 3D space, plucked by
 //!   each part of the music, over a sky in the month's color that follows the time of day, seen through a perspective
 //!   camera (see [`crate::lines`]). The idea comes from the PS3's menu wave; the drawing is our
@@ -39,23 +43,31 @@
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colors.
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
-//! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
+//! - **New Lines**: one sheer, finely striped veil shedding glitter, over a sky in the month's
+//!   color, seen by turns from close by and from further back (see [`crate::new_lines`]). Closer to
+//!   the PS3's menu background and music player than Lines.
+//!   Only in its own colors.
+//! - **Valleys**: a flight over a dreamlike land built from the music, past a glowing line that
 //!   shows its spectrum (the left channel on the left, the right one on the right, treble in the
 //!   middle) and sends a pulse of light down the
 //!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
-//!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
-//! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
+//!   [`crate::valleys`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
+//! - **Theme Valleys**: Valleys in the theme's band color (sky and low ground) and accent color
 //!   (peaks and light) in every scene.
-//! - **Dynamic Canyon**: Canyon in colors from the playing track's cover, picked like Dynamic
-//!   Lines'. Tracks without a cover use the Theme Canyon colors.
-//! - **Classic Canyon**: the app's first Canyon, one winding canyon of sunlit rock at dusk (see
-//!   [`crate::classic_canyon`]).
+//! - **Dynamic Valleys**: Valleys in colors from the playing track's cover, picked like Dynamic
+//!   Lines'. Tracks without a cover use the Theme Valleys colors.
+//! - **Canyons**: a rippling sheet of canyons filmed from every side, whose colors change with
+//!   the angle it is seen from, under a wide band of light (see [`crate::canyons`]). Its idea
+//!   comes from the PS3's Canyon visualizer too; the drawing is our own.
 //! - **Earth**: the planet filmed from orbit in slow camera moves, with real sunlight, air and
 //!   city lights (see [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer
 //!   that inspired it; the drawing is our own and the maps come from public data.
 //! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
 //! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colors.
+//! - **New Earth**: the planet under great storms, in short directed shots with a sun of their own,
+//!   with glare, sun rays and air colored by how it scatters light (see [`crate::new_earth`]).
+//!   Closer to the PS3's Earth than Earth is, and it ignores the music as well.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -73,25 +85,29 @@ use gpui::{
 use audious_core::Scope;
 
 use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
-use crate::canyon::{
-	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, LINE_BANDS, PICTURE_LEAD, paint_canyon,
-	smoothstep,
-};
-use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
+use crate::canyons::{self, CanyonsScene};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
-use crate::earth_maps::Maps;
+use crate::earth_maps::{Ground, Maps};
 use crate::earth_sky::unix_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
+use crate::new_earth::{NewEarthScene, NewEarthSheets, paint_new_earth};
+use crate::new_earth_weather::Weather;
+use crate::new_lines::{Glitter, Sky, paint_new_lines};
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
+use crate::spectrogram::{self, Spectrogram, SpectrogramColors};
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport, seed};
+use crate::valleys::{
+	GroundCache, LINE_BANDS, PICTURE_LEAD, VALLEYS_BANDS, ValleysColors, ValleysScene,
+	paint_valleys, smoothstep,
+};
 
 /// The length of one frame when the visualizer is limited to 60 frames per second.
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
@@ -189,7 +205,19 @@ fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	}
 }
 
-/// A number for Canyon's tour of its scenes, from the clock, so each start of the app takes a
+/// The Theme Spectrogram colors: the theme's accent, dimmed where the music is quiet, on its band
+/// color.
+fn theme_spectrogram_colors(cx: &App) -> SpectrogramColors {
+	let theme = cx.theme();
+	SpectrogramColors::HotZones {
+		cool: dimmed(theme.bar, theme.sidebar),
+		warm: theme.bar,
+		dark: theme.dark,
+		background: None,
+	}
+}
+
+/// A number for Valleys' tour of its scenes, from the clock, so each start of the app takes a
 /// different route.
 fn tour_number() -> u32 {
 	SystemTime::now()
@@ -206,11 +234,11 @@ fn playing_rate(state: &AppState) -> u32 {
 		.map_or(48_000, |now| now.output.sample_rate)
 }
 
-/// The Theme Canyon colors: the theme's band color for the sky and the low ground, its accent
+/// The Theme Valleys colors: the theme's band color for the sky and the low ground, its accent
 /// color for the peaks and the light.
-fn theme_canyon_colors(cx: &App) -> CanyonColors {
+fn theme_valleys_colors(cx: &App) -> ValleysColors {
 	let theme = cx.theme();
-	CanyonColors::Theme {
+	ValleysColors::Theme {
 		band: theme.sidebar,
 		accent: theme.bar,
 	}
@@ -265,7 +293,7 @@ pub struct VisualizerPanel {
 	/// For the Blur Scopes: the waveforms of the last few ticks.
 	blur_scope: BlurScope,
 	/// For the Blur Scopes: the smoke the old waveforms make, kept from frame to frame. Shared
-	/// with the canvas that paints it, like `canyon_ground` below.
+	/// with the canvas that paints it, like `valleys_ground` below.
 	blur_smoke: Rc<RefCell<Smoke>>,
 	/// For Lava Lamp: where the wax is and how hot the lamp is.
 	lava: LavaLamp,
@@ -286,31 +314,37 @@ pub struct VisualizerPanel {
 	/// value, and `Cell` lets either change it without needing `&mut`; both are for use on one
 	/// thread, which is all the UI uses.
 	band_width: Rc<Cell<f32>>,
+	/// For Spectrogram: the picture so far, shared with its canvas like `valleys_ground` below, and
+	/// when it last moved on.
+	spectrogram: Rc<RefCell<Spectrogram>>,
+	last_spectrogram: Option<Instant>,
 	/// For Lines: where the ribbons are in their movement.
 	lines: LinesScene,
 	/// For Lines: when the scene was last moved on; `None` while paused or still, so it doesn't
 	/// jump when playback resumes.
 	last_lines: Option<Instant>,
-	/// For Canyon: where the flight is.
-	canyon: CanyonScene,
-	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
+	/// New Lines' glitter, which moves on its own. Shared with the canvas that paints it.
+	new_lines_glitter: Rc<RefCell<Glitter>>,
+	/// For Valleys: where the flight is.
+	valleys: ValleysScene,
+	/// For Valleys: when the flight was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
-	last_canyon: Option<Instant>,
-	/// For Canyon: each ground point's height, kept from frame to frame. It is shared with the
-	/// canvas that paints Canyon (which runs after `render` returns) through an `Rc`, a pointer
+	last_valleys: Option<Instant>,
+	/// For Valleys: each ground point's height, kept from frame to frame. It is shared with the
+	/// canvas that paints Valleys (which runs after `render` returns) through an `Rc`, a pointer
 	/// both can hold; `RefCell` lets the painting change it through that shared pointer.
-	canyon_ground: Rc<RefCell<GroundCache>>,
-	/// For Classic Canyon: the same three as for Canyon.
-	classic_canyon: ClassicCanyonScene,
-	last_classic_canyon: Option<Instant>,
-	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
+	valleys_ground: Rc<RefCell<GroundCache>>,
+	/// For Canyons: the flight and its land, shared with the canvas like `valleys_ground`, and when
+	/// it last moved on.
+	canyons: Rc<RefCell<CanyonsScene>>,
+	last_canyons: Option<Instant>,
 	/// For Earth: how far its film has got; `None` before the first visit.
 	earth: Option<EarthScene>,
 	/// For Earth: when the film was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_earth: Option<Instant>,
 	/// For Earth: its land and light as last painted, shared with its canvas like
-	/// `canyon_ground`.
+	/// `valleys_ground`.
 	earth_sheets: Rc<RefCell<EarthSheets>>,
 	/// For Earth: the maps that are ready, with the clouds showing now and those coming next (see
 	/// [`Self::current_earth_maps`]). Shared with its canvas.
@@ -320,6 +354,13 @@ pub struct VisualizerPanel {
 	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
 	/// [`earth_hidden`]).
 	earth_opened: Option<Instant>,
+	/// For New Earth: its film, when it was last moved on, and its sheets, like Earth's.
+	new_earth: Option<NewEarthScene>,
+	last_new_earth: Option<Instant>,
+	new_earth_sheets: Rc<RefCell<NewEarthSheets>>,
+	/// For New Earth: the clouds of this visit, or `None` until they are ready (see
+	/// [`Self::arrive_at_new_earth`]).
+	new_earth_weather: Option<Arc<Weather>>,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
@@ -356,20 +397,26 @@ impl VisualizerPanel {
 			spectrum: Spectrum::default(),
 			last_spectrum: None,
 			band_width: Rc::new(Cell::new(0.0)),
+			spectrogram: Rc::default(),
+			last_spectrogram: None,
 			lines: LinesScene::default(),
 			last_lines: None,
-			canyon: CanyonScene::on_tour(tour_number()),
-			last_canyon: None,
-			canyon_ground: Rc::default(),
-			classic_canyon: ClassicCanyonScene::default(),
-			last_classic_canyon: None,
-			classic_canyon_ground: Rc::default(),
+			new_lines_glitter: Rc::default(),
+			valleys: ValleysScene::on_tour(tour_number()),
+			last_valleys: None,
+			valleys_ground: Rc::default(),
+			canyons: Rc::new(RefCell::new(CanyonsScene::on_tour(tour_number()))),
+			last_canyons: None,
 			earth: None,
 			last_earth: None,
 			earth_sheets: Rc::default(),
 			earth_maps: Vec::new(),
 			earth_maps_asked: false,
 			earth_opened: None,
+			new_earth: None,
+			last_new_earth: None,
+			new_earth_sheets: Rc::default(),
+			new_earth_weather: None,
 			last_preset: None,
 			last_frame: Instant::now(),
 			next_frame: None,
@@ -467,17 +514,17 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Dynamic Canyon: the playing track's cover colors (see [`Self::dynamic_cover`]), or
-	/// the Theme Canyon colors. Uses the same cover colors as Dynamic Lines: a background, a
+	/// For Dynamic Valleys: the playing track's cover colors (see [`Self::dynamic_cover`]), or
+	/// the Theme Valleys colors. Uses the same cover colors as Dynamic Lines: a background, a
 	/// line color picked to stand out against it, and a third color for the haze and light.
-	fn dynamic_canyon_colors(&mut self, cx: &Context<Self>) -> CanyonColors {
+	fn dynamic_valleys_colors(&mut self, cx: &Context<Self>) -> ValleysColors {
 		match self.dynamic_cover(cx) {
-			Some(grid) => CanyonColors::Dynamic {
+			Some(grid) => ValleysColors::Dynamic {
 				background: grid.scope_background,
 				line: grid.scope_wave,
 				light: grid.scope_trail,
 			},
-			None => theme_canyon_colors(cx),
+			None => theme_valleys_colors(cx),
 		}
 	}
 
@@ -504,6 +551,21 @@ impl VisualizerPanel {
 				background,
 			},
 			_ => theme_spectrum_colors(cx),
+		}
+	}
+
+	/// For Dynamic Spectrogram: the same cover colors as Dynamic Spectrum, or the Theme
+	/// Spectrogram colors.
+	fn dynamic_spectrogram_colors(&mut self, cx: &Context<Self>) -> SpectrogramColors {
+		let lamp = self.dynamic_lava_colors(cx);
+		match lamp.wax {
+			WaxColors::HotZones { cool, warm } => SpectrogramColors::HotZones {
+				cool,
+				warm,
+				dark: lamp.dark,
+				background: lamp.background,
+			},
+			WaxColors::Accent(_) => theme_spectrogram_colors(cx),
 		}
 	}
 
@@ -693,7 +755,53 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For Lines and Ribbons: move the scene on by the time since the last frame, with the sound
+	/// For Spectrogram: add the music heard since the last frame to the picture (see
+	/// [`Spectrogram::advance`]). Returns whether to keep animating.
+	fn update_spectrogram(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_spectrogram
+			.map_or(Duration::ZERO, |last| now - last);
+		let state = self.state.read(cx);
+		let scope = state.scope();
+		let rate = playing_rate(state);
+		let listen = |lead: Duration| match &scope {
+			Some(scope) => {
+				let mut samples = vec![0.0; spectrogram::samples_per_column(rate)];
+				scope.snapshot_heard(&mut samples, lead);
+				measure(&samples, rate, spectrogram::ROWS)
+			}
+			None => Vec::new(),
+		};
+		let moving = self
+			.spectrogram
+			.borrow_mut()
+			.advance(elapsed, state.transport, listen);
+		self.last_spectrogram = moving.then_some(now);
+		moving
+	}
+
+	fn render_spectrogram(
+		&mut self,
+		colors: SpectrogramColors,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
+		if self.update_spectrogram(cx) {
+			self.request_next_frame(window, cx);
+		}
+		let picture = Rc::clone(&self.spectrogram);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, cx| {
+				picture.borrow_mut().paint(bounds, colors, window, cx);
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
+
+	/// For Lines, Ribbons and New Lines: move the scene on by the time since the last frame, with the sound
 	/// being heard now plucking the silk (see [`LinesScene::advance`]), unless `music_pulse` is
 	/// off. Returns whether to keep animating.
 	fn update_lines(&mut self, music_pulse: bool, cx: &Context<Self>) -> bool {
@@ -716,7 +824,7 @@ impl VisualizerPanel {
 		moving
 	}
 
-	/// For Lines and Canyon: how loud the music is, as a level from 0 to 1 (see [`level`]).
+	/// For Lines and Valleys: how loud the music is, as a level from 0 to 1 (see [`level`]).
 	/// Paused, stopped or without an audio device it is 0. `snapshot` picks which audio is
 	/// measured.
 	fn music_level(&self, snapshot: fn(&Scope, &mut [f32]), cx: &Context<Self>) -> f32 {
@@ -731,7 +839,7 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Lines and Canyon: how loud each of `count` frequency bands is (decibels, bass first, see
+	/// For Lines and Valleys: how loud each of `count` frequency bands is (decibels, bass first, see
 	/// [`measure`]), or nothing when no music is playing. `snapshot` picks which audio is measured.
 	fn band_levels(
 		&self,
@@ -751,7 +859,7 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Canyon's line of light: how loud each of [`LINE_BANDS`] frequency bands is in the left
+	/// For Valleys' line of light: how loud each of [`LINE_BANDS`] frequency bands is in the left
 	/// and in the right channel, as [`Self::band_levels`] gives them, in what is heard now.
 	fn stereo_band_levels(&self, cx: &Context<Self>) -> (Vec<f32>, Vec<f32>) {
 		let state = self.state.read(cx);
@@ -768,39 +876,40 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Canyon: fly on by the time since the last frame, faster the louder the newest audio is.
+	/// For Valleys: fly on by the time since the last frame, faster the louder the newest audio is.
 	/// The line of light takes its shape from what is heard, and the land its shape from the line
-	/// (see [`CanyonScene::move_line`] and [`CanyonScene::advance`]). Returns whether to keep animating.
-	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
+	/// (see [`ValleysScene::move_line`] and [`ValleysScene::advance`]). Returns whether to keep animating.
+	fn update_valleys(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
-		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
+		let elapsed = self.last_valleys.map_or(Duration::ZERO, |last| now - last);
 		let transport = self.state.read(cx).transport;
 		let music = self.music_level(Scope::snapshot_smoothed, cx);
 		// What is coming out of the speakers now, so the line jumps with the beat.
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
-		let bands = self.band_levels(heard, CANYON_BANDS, cx);
+		let bands = self.band_levels(heard, VALLEYS_BANDS, cx);
 		let (left, right) = self.stereo_band_levels(cx);
 		// The line first: the land it passes over takes its shape.
-		let line_moving = self.canyon.move_line(elapsed, transport, &left, &right);
-		let flying = self.canyon.advance(elapsed, transport, music, &bands);
+		let line_moving = self.valleys.move_line(elapsed, transport, &left, &right);
+		let flying = self.valleys.advance(elapsed, transport, music, &bands);
 		let moving = flying || line_moving;
-		self.last_canyon = moving.then_some(now);
+		self.last_valleys = moving.then_some(now);
 		moving
 	}
 
-	/// For Classic Canyon: fly on, as [`Self::update_canyon`] does for Canyon.
-	fn update_classic_canyon(&mut self, cx: &Context<Self>) -> bool {
+	/// For Canyons: fly on by the time since the last frame, with the music that is heard now (see
+	/// [`CanyonsScene::advance`]). Returns whether to keep animating.
+	fn update_canyons(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
-		let elapsed = self
-			.last_classic_canyon
-			.map_or(Duration::ZERO, |last| now - last);
+		let elapsed = self.last_canyons.map_or(Duration::ZERO, |last| now - last);
 		let transport = self.state.read(cx).transport;
-		let music = self.music_level(Scope::snapshot_smoothed, cx);
-		let bands = self.band_levels(Scope::snapshot_smoothed, CANYON_BANDS, cx);
+		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
+		let level = self.music_level(heard, cx);
+		let bands = self.band_levels(heard, canyons::BANDS, cx);
 		let moving = self
-			.classic_canyon
-			.advance(elapsed, transport, music, &bands);
-		self.last_classic_canyon = moving.then_some(now);
+			.canyons
+			.borrow_mut()
+			.advance(elapsed, transport, level, &bands);
+		self.last_canyons = moving.then_some(now);
 		moving
 	}
 
@@ -902,42 +1011,112 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	fn render_canyon(
+	fn render_valleys(
 		&mut self,
-		colors: CanyonColors,
+		colors: ValleysColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
-		if self.update_canyon(cx) {
+		if self.update_valleys(cx) {
 			self.request_next_frame(window, cx);
 		}
-		// `CanyonScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
+		// `ValleysScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
-		let scene = self.canyon;
+		let scene = self.valleys;
 		// Copying the `Rc` only copies the pointer; both point to the same cache.
-		let ground = Rc::clone(&self.canyon_ground);
+		let ground = Rc::clone(&self.valleys_ground);
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				paint_canyon(bounds, scene, colors, &mut ground.borrow_mut(), window);
+				paint_valleys(bounds, scene, colors, &mut ground.borrow_mut(), window);
 			},
 		)
 		.size_full()
 		.into_any_element()
 	}
 
-	fn render_classic_canyon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		if self.update_classic_canyon(cx) {
+	/// For New Earth: start another film (see [`NewEarthScene::after`]), and have its clouds worked
+	/// out on a background thread, as that takes a noticeable moment.
+	fn arrive_at_new_earth(&mut self, cx: &mut Context<Self>) {
+		// Only the seed's last digits are wanted: they change the fastest.
+		let scene = NewEarthScene::after(self.new_earth, seed() as u32);
+		self.new_earth = Some(scene);
+		self.last_new_earth = None;
+		self.earth_opened = None;
+		self.new_earth_weather = None;
+		let weather = cx.background_executor().spawn(async move {
+			// The ground's maps are made ready here too, or the first frame would wait for them.
+			Ground::shared();
+			Weather::new(scene.weather())
+		});
+		cx.spawn(async move |this, cx| {
+			let weather = weather.await;
+			// This only fails if the window has closed meanwhile.
+			this.update(cx, |this, cx| {
+				// Unless another visit has begun since.
+				if this.new_earth.map(NewEarthScene::weather) == Some(scene.weather()) {
+					this.new_earth_weather = Some(Arc::new(weather));
+					cx.notify();
+				}
+			})
+			.ok();
+		})
+		.detach();
+	}
+
+	/// For New Earth: move the film on, as [`Self::update_earth`] does for Earth.
+	fn update_new_earth(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_new_earth
+			.map_or(Duration::ZERO, |last| now - last);
+		let transport = self.state.read(cx).transport;
+		let moving = self
+			.new_earth
+			.as_mut()
+			.is_some_and(|earth| earth.advance(elapsed, transport));
+		self.last_new_earth = moving.then_some(now);
+		moving
+	}
+
+	fn render_new_earth(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		// Another pointer to the same clouds, not a copy of them.
+		let weather = self.new_earth_weather.clone();
+		self.earth_opened = weather
+			.as_ref()
+			.map(|_| self.earth_opened.unwrap_or_else(Instant::now));
+		let hidden = earth_hidden(self.earth_opened.map(|opened| opened.elapsed()));
+		// Even while paused, the fade has to run to its end.
+		let fading = weather.is_some() && hidden > 0.0;
+		// The film waits for its clouds, so that none of it is missed.
+		if weather.is_some() && self.update_new_earth(cx) || fading {
 			self.request_next_frame(window, cx);
 		}
-		// Copied for the canvas, as in `render_canyon`.
-		let scene = self.classic_canyon;
-		let ground = Rc::clone(&self.classic_canyon_ground);
+		let scene = self.new_earth.unwrap_or_default();
+		let sheets = Rc::clone(&self.new_earth_sheets);
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				paint_classic_canyon(bounds, scene, &mut ground.borrow_mut(), window);
+				if let Some(weather) = &weather {
+					paint_new_earth(bounds, scene, weather, &mut sheets.borrow_mut(), window);
+				}
+				if hidden > 0.0 {
+					window.paint_quad(fill(bounds, black().opacity(hidden)));
+				}
 			},
+		)
+		.size_full()
+		.into_any_element()
+	}
+
+	fn render_canyons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_canyons(cx) {
+			self.request_next_frame(window, cx);
+		}
+		let scene = Rc::clone(&self.canyons);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| scene.borrow_mut().paint(bounds, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -965,6 +1144,30 @@ impl VisualizerPanel {
 		.size_full()
 		.into_any_element()
 	}
+
+	/// New Lines' veil moves on exactly as Lines does, so it shares its scene. Its glitter has a
+	/// memory of its own.
+	fn render_new_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		let options = self.state.read(cx).settings.new_lines;
+		if self.update_lines(options.music_pulse, cx) {
+			self.request_next_frame(window, cx);
+		}
+		// Copied for the canvas, as in `render_lines`.
+		let scene = self.lines;
+		let glitter = Rc::clone(&self.new_lines_glitter);
+		let now = local_time();
+		let sky = Sky::new(current_month(), now.hour, now.day);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| {
+				let mut glitter = glitter.borrow_mut();
+				let shown = options.glitter.then_some(&mut *glitter);
+				paint_new_lines(bounds, &scene, sky, shown, window)
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
 }
 
 impl Render for VisualizerPanel {
@@ -973,6 +1176,13 @@ impl Render for VisualizerPanel {
 		let preset = self.state.read(cx).settings.visualizer_preset;
 		if arrives_at_earth(self.last_preset, preset) {
 			self.arrive_at_earth();
+		}
+		if preset == VisualizerPreset::NewEarth && self.last_preset != Some(preset) {
+			self.arrive_at_new_earth(cx);
+		}
+		if self.last_preset.is_some_and(is_spectrogram) && !is_spectrogram(preset) {
+			self.spectrogram.borrow_mut().clear(window, cx);
+			self.last_spectrogram = None;
 		}
 		self.last_preset = Some(preset);
 		let content = match preset {
@@ -1012,6 +1222,19 @@ impl Render for VisualizerPanel {
 				let colors = self.dynamic_spectrum_colors(cx);
 				self.render_spectrum(colors, window, cx)
 			}
+			VisualizerPreset::Spectrogram => {
+				self.shown = None;
+				self.render_spectrogram(SpectrogramColors::Heat, window, cx)
+			}
+			VisualizerPreset::ThemeSpectrogram => {
+				self.shown = None;
+				let colors = theme_spectrogram_colors(cx);
+				self.render_spectrogram(colors, window, cx)
+			}
+			VisualizerPreset::DynamicSpectrogram => {
+				let colors = self.dynamic_spectrogram_colors(cx);
+				self.render_spectrogram(colors, window, cx)
+			}
 			VisualizerPreset::Lines | VisualizerPreset::Ribbons => {
 				self.shown = None;
 				let now = local_time();
@@ -1030,26 +1253,34 @@ impl Render for VisualizerPanel {
 				let colors = self.dynamic_lines_colors(cx);
 				self.render_lines(lines_shape(preset), colors, window, cx)
 			}
-			VisualizerPreset::Canyon => {
+			VisualizerPreset::NewLines => {
 				self.shown = None;
-				self.render_canyon(CanyonColors::Classic, window, cx)
+				self.render_new_lines(window, cx)
 			}
-			VisualizerPreset::ThemeCanyon => {
+			VisualizerPreset::Valleys => {
 				self.shown = None;
-				let colors = theme_canyon_colors(cx);
-				self.render_canyon(colors, window, cx)
+				self.render_valleys(ValleysColors::Classic, window, cx)
 			}
-			VisualizerPreset::DynamicCanyon => {
-				let colors = self.dynamic_canyon_colors(cx);
-				self.render_canyon(colors, window, cx)
-			}
-			VisualizerPreset::ClassicCanyon => {
+			VisualizerPreset::ThemeValleys => {
 				self.shown = None;
-				self.render_classic_canyon(window, cx)
+				let colors = theme_valleys_colors(cx);
+				self.render_valleys(colors, window, cx)
+			}
+			VisualizerPreset::DynamicValleys => {
+				let colors = self.dynamic_valleys_colors(cx);
+				self.render_valleys(colors, window, cx)
+			}
+			VisualizerPreset::Canyons => {
+				self.shown = None;
+				self.render_canyons(window, cx)
 			}
 			VisualizerPreset::Earth => {
 				self.shown = None;
 				self.render_earth(EarthColors::Natural, window, cx)
+			}
+			VisualizerPreset::NewEarth => {
+				self.shown = None;
+				self.render_new_earth(window, cx)
 			}
 			VisualizerPreset::ThemeEarth => {
 				self.shown = None;
@@ -1071,21 +1302,26 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::DynamicLavaLamp
 			| VisualizerPreset::ThemeSpectrum
 			| VisualizerPreset::DynamicSpectrum
+			| VisualizerPreset::ThemeSpectrogram
+			| VisualizerPreset::DynamicSpectrogram
 			| VisualizerPreset::ThemeLines
 			| VisualizerPreset::DynamicLines
 			| VisualizerPreset::ThemeRibbons
 			| VisualizerPreset::DynamicRibbons
-			| VisualizerPreset::ThemeCanyon
-			| VisualizerPreset::DynamicCanyon
+			| VisualizerPreset::ThemeValleys
+			| VisualizerPreset::DynamicValleys
 			| VisualizerPreset::ThemeEarth
 			| VisualizerPreset::DynamicEarth => cx.theme().sidebar,
 			VisualizerPreset::BlurScope
 			| VisualizerPreset::Spectrum
+			| VisualizerPreset::Spectrogram
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
-			| VisualizerPreset::Canyon
-			| VisualizerPreset::ClassicCanyon
-			| VisualizerPreset::Earth => black(),
+			| VisualizerPreset::NewLines
+			| VisualizerPreset::Valleys
+			| VisualizerPreset::Canyons
+			| VisualizerPreset::Earth
+			| VisualizerPreset::NewEarth => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}
@@ -1125,6 +1361,16 @@ fn is_earth(preset: VisualizerPreset) -> bool {
 	matches!(
 		preset,
 		VisualizerPreset::Earth | VisualizerPreset::ThemeEarth | VisualizerPreset::DynamicEarth
+	)
+}
+
+/// Whether `preset` is one of the Spectrograms, which share one picture.
+fn is_spectrogram(preset: VisualizerPreset) -> bool {
+	matches!(
+		preset,
+		VisualizerPreset::Spectrogram
+			| VisualizerPreset::ThemeSpectrogram
+			| VisualizerPreset::DynamicSpectrogram
 	)
 }
 

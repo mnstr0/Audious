@@ -128,15 +128,8 @@ impl TrackPopup {
 	) {
 		// GPUI decodes images with its SVG renderer; a closure carries it to the background thread.
 		let renderer = cx.svg_renderer();
-		// Some styles draw these small covers in two colors: the lighter one for the
-		// bright parts, so that a light theme doesn't turn them into negatives.
 		let theme = cx.theme();
-		let (light, dark) = if theme.dark {
-			(theme.bar, theme.background)
-		} else {
-			(theme.background, theme.bar)
-		};
-		let inked = (tint && theme.style.two_color_covers).then_some((light, dark));
+		let inked = (tint && theme.style.two_color_covers).then(|| cover::two_colors(theme));
 		let load = cx.background_executor().spawn(async move {
 			let art = cache.cover_art(&path)?;
 			let image = Image::from_bytes(image_format(art.mime.as_deref()), art.data);

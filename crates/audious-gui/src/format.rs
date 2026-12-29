@@ -140,6 +140,8 @@ pub fn short_codec(long: &str) -> String {
 		"APE"
 	} else if l.contains("true audio") {
 		"TTA"
+	} else if l.starts_with("dsd") {
+		"DSD"
 	} else if l.contains("adx") {
 		"ADX"
 	} else if l.contains("layer 3") {
@@ -655,6 +657,7 @@ mod tests {
 		assert_eq!(short_codec("True Audio"), "TTA");
 		assert_eq!(short_codec("Shorten"), "Shorten");
 		assert_eq!(short_codec("CRI ADX"), "ADX");
+		assert_eq!(short_codec("DSD (converted to PCM)"), "DSD");
 		assert_eq!(thousands(0), "0");
 		assert_eq!(thousands(999), "999");
 		assert_eq!(thousands(1_000), "1,000");
@@ -706,6 +709,7 @@ mod tests {
 	fn clean_path(exclusive: bool) -> SignalPath {
 		SignalPath {
 			lossy_source: false,
+			dsd_source: false,
 			resampling: None,
 			reduced_precision: None,
 			dropped_channels: None,
@@ -735,6 +739,7 @@ mod tests {
 				container: "FLAC".into(),
 				codec: "Free Lossless Audio Codec".into(),
 				lossless: true,
+				dsd: false,
 				spec: StreamSpec {
 					sample_rate: 44_100,
 					channels: 2,

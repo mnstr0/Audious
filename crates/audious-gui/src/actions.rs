@@ -36,6 +36,8 @@ actions!(
 		/// Open the sort menu of the panel that has the keyboard (playlist columns, or the
 		/// library's sort order).
 		SortMenu,
+		/// Playlist: close every extra copy of a playlist, keeping one of each.
+		RemoveDuplicatePlaylists,
 		/// Playlist: take out every extra copy of a file, keeping one of each.
 		RemoveDuplicates,
 		ToggleLibrary,
@@ -415,7 +417,11 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(MoveToNextPlaylist),
 		),
 		("Sort…", Box::new(SortMenu)),
-		("Remove Duplicates", Box::new(RemoveDuplicates)),
+		(
+			"Remove Duplicate Playlists",
+			Box::new(RemoveDuplicatePlaylists),
+		),
+		("Remove Duplicate Tracks", Box::new(RemoveDuplicates)),
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
 		("Undo", Box::new(UndoRemove)),
 		("Redo", Box::new(RedoRemove)),

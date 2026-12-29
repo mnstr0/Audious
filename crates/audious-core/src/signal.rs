@@ -18,6 +18,9 @@ pub struct SignalPath {
 	/// The file uses a lossy codec (MP3, AAC, Vorbis, Opus), so it has no original samples to
 	/// preserve.
 	pub lossy_source: bool,
+	/// The file is DSD, which the player converts to PCM, so the device never gets the original.
+	/// `new` sets it to `false`; the engine fills it in.
+	pub dsd_source: bool,
 	/// `Some((from, to))` in Hz when the device can't run at the file's sample rate.
 	pub resampling: Option<(u32, u32)>,
 	/// `Some((from, to))` in bits when the output holds fewer bits than the file has.
@@ -78,6 +81,7 @@ impl SignalPath {
 		let source_bits = source.bits_per_sample.unwrap_or(ASSUMED_SOURCE_BITS);
 		Self {
 			lossy_source: !lossless,
+			dsd_source: false,
 			resampling: (source.sample_rate != output.sample_rate)
 				.then_some((source.sample_rate, output.sample_rate)),
 			// A lossy decoder produces floating-point samples: there is no bit depth to lose.
@@ -104,7 +108,8 @@ impl SignalPath {
 	/// exactly as they came out of the decoder, and the sound card wasn't found running with
 	/// other settings than the ones asked for.
 	pub fn is_unaltered(&self) -> bool {
-		self.resampling.is_none()
+		!self.dsd_source
+			&& self.resampling.is_none()
 			&& self.reduced_precision.is_none()
 			&& self.dropped_channels.is_none()
 			&& !self.volume_scaled
@@ -216,11 +221,13 @@ impl SignalPath {
 		}
 	}
 
-	/// What the path is like when the player changes nothing: `lossy source`, `bit-perfect`
-	/// (exclusive mode) or, in shared mode, [`LOSSLESS_TO_SHARED`] or what the sound server is
+	/// What the path is like when the player changes nothing more: `DSD converted to PCM`,
+	/// `lossy source`, `bit-perfect` (exclusive mode) or, in shared mode, [`LOSSLESS_TO_SHARED`] or what the sound server is
 	/// known to do.
 	fn quality(&self) -> String {
-		if self.lossy_source {
+		if self.dsd_source {
+			"DSD converted to PCM".into()
+		} else if self.lossy_source {
 			"lossy source".into()
 		} else if self.exclusive {
 			"bit-perfect".into()
@@ -647,6 +654,26 @@ mod tests {
 		assert_eq!(path.reduced_precision, None);
 		assert!(!path.is_bit_perfect());
 		assert_eq!(path.to_string(), "lossy source");
+	}
+
+	#[test]
+	fn dsd_is_converted_not_lossy_and_never_bit_perfect() {
+		let out = output(176_400, 2, SampleFormat::I32);
+		for exclusive in [true, false] {
+			let mut path =
+				SignalPath::new(&source(176_400, 2, Some(24)), true, &out, 1.0, exclusive);
+			path.dsd_source = true;
+			assert!(!path.is_unaltered());
+			assert!(!path.is_bit_perfect());
+			assert_eq!(path.to_string(), "DSD converted to PCM");
+
+			path.replay_gain = true;
+			path.limiter = true;
+			assert_eq!(
+				path.to_string(),
+				"ReplayGain · DSD converted to PCM · limiter"
+			);
+		}
 	}
 
 	/// Some lossless files (ALAC) don't report a bit depth; they are assumed to be 24-bit.

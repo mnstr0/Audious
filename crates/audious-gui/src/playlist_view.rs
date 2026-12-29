@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
-use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
@@ -18,17 +17,17 @@ use crate::ui::{
 	TabBar, TabHover, TabMove, Theme, WindowExt, edge_scroll_speed, focus_line, h_flex,
 	rems_from_px, scrolled_by, v_flex,
 };
+use crate::ui::{Icon, IconName};
 use gpui::{
 	Anchor, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, DispatchPhase, Entity,
 	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
 	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
 	UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
-	prelude::FluentBuilder, px, relative, uniform_list,
+	prelude::FluentBuilder, px, relative, uniform_list, white,
 };
 
 use crate::actions::*;
-use crate::bridge::PositionTick;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{
@@ -151,18 +150,6 @@ pub struct PlaylistView {
 	/// Where the whole view (tabs, header and list) was last drawn, in window pixels. Tracks
 	/// dragged in from the library only drop when released inside it.
 	bounds: Rc<Cell<Bounds<Pixels>>>,
-	/// When the playing icon's pulse began; its color is worked out from the time since.
-	pulse_started: Instant,
-	/// Set whenever a pulsing icon (playing row or tab) is drawn. The pulse is redrawn only
-	/// while this is set, so a pulse scrolled out of sight costs nothing.
-	pulse_drawn: Cell<bool>,
-	/// When the engine last reported the playback position ([`PositionTick`]). The pulse
-	/// moves on those reports; the timer only steps in when they stop coming.
-	last_tick: Instant,
-	/// Backup for the pulse while music plays: redraws it every [`PULSE_STEP`] once no
-	/// position report has come for [`PULSE_FALLBACK_AFTER`]. Setting this to `None` drops the
-	/// `Task`, which stops the timer.
-	pulse_timer: Option<Task<()>>,
 }
 
 /// A playlist name being edited in its tab.
@@ -349,7 +336,10 @@ impl DrawnState {
 			left_row: s.left_row(s.session.active),
 			transport: s.transport,
 			row_fill: match playing_row {
-				Some(_) => seek_step(s.position, s.duration),
+				Some(_) => {
+					let (position, length) = s.playing_position();
+					seek_step(position, length)
+				}
 				None => 0,
 			},
 			left_fill: s
@@ -521,69 +511,10 @@ fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 		.child(text)
 }
 
-/// How long one pulse of the playing tab's icon takes, from normal brightness up and back.
-const MARKER_PULSE_PERIOD: Duration = Duration::from_millis(3200);
-/// How far the icon moves at the top of a pulse: 0.0 is its normal color, 1.0 white on a dark
-/// theme or black on a light one.
-const MARKER_PULSE_PEAK: f32 = 1.0;
-
-/// How far into a pulse the icon is at `progress` (0.0 = start of a cycle, 1.0 = end): 0.0 at
-/// both ends of the cycle and 1.0 in the middle, easing smoothly between.
-fn marker_pulse(progress: f32) -> f32 {
-	(1.0 - (progress * std::f32::consts::TAU).cos()) / 2.0
-}
-
-/// `color` moved `amount` of the way towards white (0.0 = unchanged, 1.0 = white). Hue,
-/// saturation and opacity stay as they were, so the color keeps its character as it brightens.
-fn brighten(color: Hsla, amount: f32) -> Hsla {
-	Hsla {
-		l: color.l + (1.0 - color.l) * amount.clamp(0.0, 1.0),
-		..color
-	}
-}
-
-/// `color` moved `amount` of the way towards black (0.0 = unchanged, 1.0 = black), keeping hue,
-/// saturation and opacity.
-fn darken(color: Hsla, amount: f32) -> Hsla {
-	Hsla {
-		l: color.l * (1.0 - amount.clamp(0.0, 1.0)),
-		..color
-	}
-}
-
-/// The icon's color at `amount` of a pulse: it lights up on a dark theme, where brighter stands
-/// out, and darkens on a light theme, where white would vanish into the background.
-fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
-	if dark_theme {
-		brighten(color, amount)
-	} else {
-		darken(color, amount)
-	}
-}
-
-/// How often the pulse is redrawn while it shows (10 times a second). Redrawing on every
-/// screen refresh instead (up to 144 times a second) rebuilt the whole playlist each time and
-/// cost about a fifth of a CPU core while music played. Each redraw also redraws the views
-/// around the playlist, so this is kept slow, with the slow [`MARKER_PULSE_PERIOD`] keeping
-/// each step's color change small.
-const PULSE_STEP: Duration = Duration::from_millis(100);
-
-/// How long without a position report from the engine before the pulse timer takes over.
-/// The engine reports about every 100 ms while playing, so this only happens when it stalls.
-const PULSE_FALLBACK_AFTER: Duration = Duration::from_millis(250);
-
-/// How far into a pulse cycle (0.0 up to 1.0) the icon is, `elapsed` after the pulsing began.
-fn pulse_progress(elapsed: Duration) -> f32 {
-	let period = MARKER_PULSE_PERIOD.as_secs_f32();
-	(elapsed.as_secs_f32() % period) / period
-}
-
-/// Gives `element` the pulse's text color at `progress` (0.0 to 1.0) through a cycle: `color`
-/// moved towards white (or black on a light theme) and back. The playlist view redraws it every
-/// [`PULSE_STEP`] so it keeps moving.
-fn pulsing<E: Styled>(element: E, color: Hsla, dark_theme: bool, progress: f32) -> E {
-	let amount = MARKER_PULSE_PEAK * marker_pulse(progress);
-	element.text_color(pulse_color(color, amount, dark_theme))
+/// The color the playing icon pulses to: white on a dark theme, where brighter stands out, and
+/// black on a light one, where white would vanish into the background.
+fn pulse_color(dark_theme: bool) -> Hsla {
+	if dark_theme { white() } else { black() }
 }
 
 /// The icon a playlist tab shows in front of its name: only the playing playlist has one, and
@@ -705,15 +636,6 @@ impl PlaylistView {
 			}
 		})
 		.detach();
-		// Move the pulse on with each position report, so it is drawn in the same frame as the
-		// seek bar rather than in frames of its own.
-		cx.subscribe(&state, |this, _, _: &PositionTick, cx| {
-			this.last_tick = Instant::now();
-			if this.pulse_drawn.take() {
-				cx.notify();
-			}
-		})
-		.detach();
 		Self {
 			shown: state.read(cx).session.active,
 			drawn: DrawnState::of(state.read(cx)),
@@ -744,10 +666,6 @@ impl PlaylistView {
 			hover_switch: None,
 			renaming: None,
 			bounds: Rc::new(Cell::new(Bounds::default())),
-			pulse_started: Instant::now(),
-			pulse_drawn: Cell::new(false),
-			last_tick: Instant::now(),
-			pulse_timer: None,
 		}
 	}
 
@@ -777,8 +695,12 @@ impl PlaylistView {
 		});
 		let keys = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
 			match event {
-				// Redraw so the field's width follows the text.
-				InputEvent::Change => cx.notify(),
+				// Redraw so the field's width follows the text, and keep the tab in view as
+				// it grows.
+				InputEvent::Change => {
+					this.tab_reveal += 1;
+					cx.notify()
+				}
 				InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
 				InputEvent::Escape => this.finish_rename(false, window, cx),
 			}
@@ -794,6 +716,8 @@ impl PlaylistView {
 			input,
 			_subscriptions: vec![keys, blur],
 		});
+		// The tab widens to fit the field, which may push its end out of the bar.
+		self.tab_reveal += 1;
 		cx.notify();
 	}
 
@@ -1248,34 +1172,6 @@ impl PlaylistView {
 		self.gap_under(press.mouse_y, cx).map(DropTarget::Gap)
 	}
 
-	/// Keeps the playing icon's pulse moving when position reports stop coming (say, a slow
-	/// file from a network share): while music plays, a timer checks every [`PULSE_STEP`] and
-	/// redraws the view if no report came for [`PULSE_FALLBACK_AFTER`] and a pulsing icon was
-	/// drawn since the last redraw. Normally the reports move the pulse (see [`Self::new`]).
-	/// Stops the timer when playback pauses or stops.
-	fn keep_pulsing(&mut self, cx: &mut Context<Self>) {
-		if self.state.read(cx).transport != Transport::Playing {
-			self.pulse_timer = None;
-			return;
-		}
-		if self.pulse_timer.is_some() {
-			return;
-		}
-		self.pulse_timer = Some(cx.spawn(async move |this, cx| {
-			loop {
-				cx.background_executor().timer(PULSE_STEP).await;
-				let alive = this.update(cx, |this, cx| {
-					if this.last_tick.elapsed() >= PULSE_FALLBACK_AFTER && this.pulse_drawn.take() {
-						cx.notify();
-					}
-				});
-				if alive.is_err() {
-					break; // the view is gone
-				}
-			}
-		}));
-	}
-
 	/// While rows are dragged with the mouse near the top or bottom of the list (or past it),
 	/// scroll the list that way. Returns true if it should run again next frame.
 	fn edge_scroll(&mut self) -> bool {
@@ -1694,7 +1590,6 @@ impl PlaylistView {
 			half_lit(primary, cx.theme().muted_foreground)
 		};
 		let dark = cx.theme().dark;
-		let pulse = pulse_progress(self.pulse_started.elapsed());
 		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
 		// own hover color is the same as the tab's and would vanish against it.
 		let close_button_colors = ButtonCustomVariant::new()
@@ -1726,19 +1621,15 @@ impl PlaylistView {
 				// stopped, it stays steady.
 				let pulses = i != active && transport == Transport::Playing;
 				let marker = tab_marker(i, playing, transport).map(|icon| {
-					let marker = h_flex()
+					h_flex()
 						.id(("tab-marker", i))
 						.ml(px(-3.))
 						.size_4()
 						.justify_center()
 						.text_color(marker_color)
-						.child(icon);
-					if pulses {
-						self.pulse_drawn.set(true);
-						pulsing(marker, primary, dark, pulse).into_any_element()
-					} else {
-						marker.into_any_element()
-					}
+						.child(
+							Icon::new(icon).when(pulses, |icon| icon.pulse_to(pulse_color(dark))),
+						)
 				});
 				// The button has its own padding, so pull it 6 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
@@ -1752,7 +1643,9 @@ impl PlaylistView {
 					// button and is too easy to mistake for it.
 					Some(rename) => {
 						let chars = rename.input.read(cx).value().chars().count();
-						tab.label_element(
+						// The field is often wider than a tab may normally be, so let this tab
+						// grow around it and push the next ones along.
+						tab.uncapped().label_element(
 							div()
 								.w(rems_from_px(rename_field_width(chars)))
 								// Pressing in the field places the cursor; it shouldn't also
@@ -1979,10 +1872,8 @@ impl PlaylistView {
 				let path = s.session.playlists.get(*playlist)?.tracks.get(*grabbed)?;
 				let text = row_text(s, path);
 				let playing = s.playing_row(*playlist) == Some(*grabbed);
-				// The see-through copy shows the playing icon steady (no pulse).
-				let pulse = playing.then_some(0.0);
 				let number = s.settings.show_position_column.then_some(*grabbed);
-				let row = track_row(number, text, pulse, s.transport, theme, &fonts, None);
+				let row = track_row(number, text, playing, s.transport, theme, &fonts, None);
 				(row, rows.len())
 			}
 			Picked::Library(paths) => {
@@ -2069,7 +1960,6 @@ impl PlaylistView {
 		let left_row = s.left_row(playlist);
 		let transport = s.transport;
 		let show_position = s.settings.show_position_column;
-		let pulse = pulse_progress(self.pulse_started.elapsed());
 		let paths: &[PathBuf] = s
 			.session
 			.playlists
@@ -2111,16 +2001,12 @@ impl PlaylistView {
 						self.playing_row_started,
 					)
 				};
-				// The playing row's icon pulses while playing; tell the pulse timer it is on screen.
-				if playing && transport == Transport::Playing {
-					self.pulse_drawn.set(true);
-				}
 				// The track this playlist was left on, when another playlist started, shows a
 				// steady pause icon, as if it were paused there.
-				let (pulse, transport) = if left_row == Some(row) {
-					(Some(0.0), Transport::Paused)
+				let (marked, transport) = if left_row == Some(row) {
+					(true, Transport::Paused)
 				} else {
-					(playing.then_some(pulse), transport)
+					(playing, transport)
 				};
 				let number = show_position.then_some(row);
 				// The part played so far, behind the row's text. A paused track, and one the
@@ -2147,7 +2033,7 @@ impl PlaylistView {
 					.w_full()
 					.children(fill)
 					.child(track_row(
-						number, text, pulse, transport, theme, &fonts, slide,
+						number, text, marked, transport, theme, &fonts, slide,
 					))
 					.when(dragging, |d| d.cursor_grabbing())
 					.when(!dragging, |d| d.cursor_default())
@@ -2207,19 +2093,23 @@ impl PlaylistView {
 
 /// A number cell's contents: `text`, or on the playing track a play or pause icon in its
 /// place. Used by the position (`#`) column, and by the disc column when `#` is hidden.
-/// `pulse` is as in [`track_row`].
+/// `marked` is as in [`track_row`].
 fn number_or_icon(
 	text: SharedString,
-	pulse: Option<f32>,
+	marked: bool,
 	transport: Transport,
 	theme: &Theme,
 ) -> gpui::AnyElement {
-	if let Some(pulse) = pulse {
+	if marked {
 		let icon = if transport == Transport::Paused {
 			IconName::Pause
 		} else {
 			IconName::Play
 		};
+		// While playing, the icon pulses, like the playing playlist's tab does when another
+		// playlist is shown.
+		let pulses = transport == Transport::Playing;
+		let icon = Icon::new(icon).when(pulses, |icon| icon.pulse_to(pulse_color(theme.dark)));
 		// The number stays in the layout but is hidden, and the icon is centred on top of
 		// it, so the icon sits exactly where the (right-aligned) number would be.
 		let icon_box = h_flex()
@@ -2236,13 +2126,6 @@ fn number_or_icon(
 				half_lit(theme.primary, theme.muted_foreground)
 			})
 			.child(icon);
-		let icon_box = if transport == Transport::Playing {
-			// While playing, the icon pulses, like the playing playlist's tab does when another
-			// playlist is shown. This row only exists while that playlist is the one shown.
-			pulsing(icon_box, theme.primary, theme.dark, pulse).into_any_element()
-		} else {
-			icon_box.into_any_element()
-		};
 		div()
 			.relative()
 			.child(div().invisible().child(text))
@@ -2269,26 +2152,24 @@ fn icon_number_cell(width: f32, content: gpui::AnyElement, theme: &Theme) -> gpu
 /// track, title, artist, album and length, in the header's columns. The list rows and the
 /// see-through copy that follows the mouse during a drag are both built with this, so they
 /// always look alike. With `slide` (when and how often), titles, artists and albums too long
-/// for their column slide to their end and back. `pulse` is `None` for most rows; on
-/// the playing track (or the track a playlist was left on) it is how far (0.0 to 1.0) its icon
-/// is through a pulse. `row` is `None` when the position (`#`) column is hidden; the playing
-/// track's icon then takes the disc number's place.
+/// for their column slide to their end and back. `marked` is true on the playing track (or the
+/// track a playlist was left on), which shows an icon and is lit up. `row` is `None` when the
+/// position (`#`) column is hidden; the playing track's icon then takes the disc number's place.
 fn track_row(
 	row: Option<usize>,
 	text: RowText,
-	pulse: Option<f32>,
+	marked: bool,
 	transport: Transport,
 	theme: &Theme,
 	fonts: &ScriptFonts,
 	slide: Option<Slide>,
 ) -> gpui::Div {
-	let playing = pulse.is_some();
 	let number = row.map(|row| {
-		let content = number_or_icon(format!("{}", row + 1).into(), pulse, transport, theme);
+		let content = number_or_icon(format!("{}", row + 1).into(), marked, transport, theme);
 		icon_number_cell(40., content, theme)
 	});
 	// With the `#` column hidden, the playing track's icon takes the disc number's place.
-	let disc = if row.is_none() && playing {
+	let disc = if row.is_none() && marked {
 		// The number stays hidden under the icon; a track without a disc tag gets a stand-in,
 		// so the icon still has something to centre on.
 		let hidden = if text.disc.is_empty() {
@@ -2298,7 +2179,7 @@ fn track_row(
 		};
 		icon_number_cell(
 			DISC_WIDTH,
-			number_or_icon(hidden, pulse, transport, theme),
+			number_or_icon(hidden, marked, transport, theme),
 			theme,
 		)
 	} else {
@@ -2308,7 +2189,7 @@ fn track_row(
 	// fade to muted when paused. Other rows keep them muted.
 	let lit = transport == Transport::Playing;
 	let mono = |name: &'static str, cell: gpui::Div| -> gpui::AnyElement {
-		if playing {
+		if marked {
 			glow(cell, name, lit, theme.primary, theme.muted_foreground).into_any_element()
 		} else {
 			cell.into_any_element()
@@ -2328,7 +2209,7 @@ fn track_row(
 			}
 			None => text_cell(cell, text, fonts),
 		};
-		if playing {
+		if marked {
 			glow(cell, name, lit, theme.primary, half).into_any_element()
 		} else {
 			cell.into_any_element()
@@ -2340,7 +2221,7 @@ fn track_row(
 		.px_3()
 		.gap_3()
 		.text_sm()
-		.when(playing, |d| {
+		.when(marked, |d| {
 			d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
 		})
 		.when_some(number, |d, number| d.child(mono("number", number)))
@@ -2362,7 +2243,7 @@ fn track_row(
 				.w(relative(0.24))
 				.min_w_0()
 				.truncate()
-				.when(!playing, |d| d.text_color(theme.muted_foreground)),
+				.when(!marked, |d| d.text_color(theme.muted_foreground)),
 			text.artist,
 		))
 		.child(spun(
@@ -2371,7 +2252,7 @@ fn track_row(
 				.w(relative(0.24))
 				.min_w_0()
 				.truncate()
-				.when(!playing, |d| d.text_color(theme.muted_foreground)),
+				.when(!marked, |d| d.text_color(theme.muted_foreground)),
 			text.album,
 		))
 		.child(mono("length", number_cell(64., text.length, theme)))
@@ -2414,7 +2295,6 @@ impl Render for PlaylistView {
 		if self.edge_scroll() {
 			window.request_animation_frame();
 		}
-		self.keep_pulsing(cx);
 		let view = cx.entity();
 		let view_bounds = self.bounds.clone();
 		// The accent line shows while this list (not a text field inside it) has the keyboard.
@@ -2595,6 +2475,7 @@ fn follow_strategy(moving_up: bool) -> ScrollStrategy {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::state::tests::track_started;
 	use audious_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
 
@@ -2890,70 +2771,9 @@ mod tests {
 	}
 
 	#[test]
-	fn marker_pulse_rises_and_falls_once_per_cycle() {
-		assert!(marker_pulse(0.0).abs() < 1e-6);
-		assert!((marker_pulse(0.5) - 1.0).abs() < 1e-6);
-		assert!(marker_pulse(1.0).abs() < 1e-6);
-		assert!(marker_pulse(0.25) > 0.0 && marker_pulse(0.25) < 1.0);
-	}
-
-	#[test]
-	fn pulse_progress_repeats_every_period() {
-		let period = MARKER_PULSE_PERIOD;
-		assert!(pulse_progress(Duration::ZERO).abs() < 1e-6);
-		assert!((pulse_progress(period / 2) - 0.5).abs() < 1e-4);
-		// Later cycles pick up where the first one would be.
-		assert!((pulse_progress(period * 3 + period / 4) - 0.25).abs() < 1e-4);
-		// Always within one cycle, even after hours of playing.
-		let late = pulse_progress(Duration::from_secs(10 * 3600) + period / 2);
-		assert!((0.0..1.0).contains(&late));
-	}
-
-	#[test]
-	fn pulse_redraws_well_below_screen_refresh_rate() {
-		// The pulse redraws the whole playlist; at screen refresh rate (60-144 Hz) that cost
-		// about a fifth of a CPU core. Keep it to roughly 10 redraws a second or fewer.
-		assert!(PULSE_STEP >= Duration::from_millis(90));
-		// But often enough that one pulse still looks smooth.
-		assert!(MARKER_PULSE_PERIOD.as_millis() / PULSE_STEP.as_millis() >= 20);
-	}
-
-	#[test]
-	fn pulse_timer_waits_out_a_late_position_report() {
-		// The engine reports the position about every 100 ms, sometimes a little late. If the
-		// backup timer stepped in after one late report, it would draw extra frames of its own
-		// again, so it waits at least two report gaps.
-		assert!(PULSE_FALLBACK_AFTER >= PULSE_STEP * 2);
-	}
-
-	#[test]
-	fn brighten_moves_lightness_only() {
-		let color = gpui::hsla(0.6, 0.8, 0.4, 0.9);
-		assert_eq!(brighten(color, 0.0), color, "no amount: unchanged");
-		let lighter = brighten(color, 0.5);
-		assert!((lighter.l - 0.7).abs() < 1e-6);
-		assert_eq!(
-			(lighter.h, lighter.s, lighter.a),
-			(color.h, color.s, color.a)
-		);
-		assert_eq!(brighten(color, 5.0).l, 1.0, "never past white");
-	}
-
-	#[test]
-	fn darken_moves_lightness_only() {
-		let color = gpui::hsla(0.6, 0.8, 0.4, 0.9);
-		assert_eq!(darken(color, 0.0), color, "no amount: unchanged");
-		let darker = darken(color, 0.5);
-		assert!((darker.l - 0.2).abs() < 1e-6);
-		assert_eq!((darker.h, darker.s, darker.a), (color.h, color.s, color.a));
-		assert_eq!(darken(color, 5.0).l, 0.0, "never past black");
-	}
-
-	#[test]
-	fn pulse_lightens_on_dark_themes_and_darkens_on_light_ones() {
-		let color = gpui::hsla(0.6, 0.8, 0.5, 1.0);
-		assert!(pulse_color(color, 0.5, true).l > color.l);
-		assert!(pulse_color(color, 0.5, false).l < color.l);
+	fn the_playing_icon_pulses_lighter_on_dark_themes_and_darker_on_light_ones() {
+		assert_eq!(pulse_color(true).l, 1.0);
+		assert_eq!(pulse_color(false).l, 0.0);
 	}
 
 	#[test]
@@ -3056,6 +2876,7 @@ mod tests {
 		s.new_playlist("A", vec!["/a".into()]);
 		s.new_playlist("B", vec!["/b".into()]);
 		s.play_playlist(0, 0);
+		s.apply_event(track_started(0, "/a"));
 		s.position = Duration::from_secs(50);
 		s.duration = Some(Duration::from_secs(200));
 		s.session.active = 0;

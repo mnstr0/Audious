@@ -242,3 +242,123 @@ fn reference_files_decode_exactly() {
 		assert_eq!(found, (frames, wanted), "{name}");
 	}
 }
+
+const DSD_RATE: u32 = 2_822_400;
+const DSF_BLOCK: usize = 4096;
+
+/// A sine wave of half the full level as DSD, the first bit in time in the lowest bit of each
+/// byte. Each bit makes up for the errors of the ones before it (a "sigma-delta modulator").
+fn dsd_sine(frequency: f64, bytes: usize) -> Vec<u8> {
+	let (mut first, mut second, mut last) = (0.0, 0.0, 1.0);
+	let mut next_bit = |i: usize| {
+		let angle = std::f64::consts::TAU * frequency * i as f64 / f64::from(DSD_RATE);
+		first += angle.sin() * 0.5 - last;
+		second += first - 2.0 * last;
+		last = if second >= 0.0 { 1.0 } else { -1.0 };
+		u8::from(last > 0.0)
+	};
+	(0..bytes)
+		.map(|byte| (0..8).fold(0, |bits, bit| bits | next_bit(byte * 8 + bit) << bit))
+		.collect()
+}
+
+/// Make a DSF file from the DSD bytes of each channel.
+fn dsf(channels: &[Vec<u8>], highest_bit_first: bool) -> Vec<u8> {
+	let len = channels[0].len();
+	let data_len = len.div_ceil(DSF_BLOCK) * DSF_BLOCK * channels.len();
+	let count = channels.len() as u32;
+	let mut file = b"DSD ".to_vec();
+	for number in [28, 92 + data_len as u64, 0] {
+		file.extend(number.to_le_bytes());
+	}
+	file.extend(b"fmt ");
+	file.extend(52u64.to_le_bytes());
+	let bits = if highest_bit_first { 8 } else { 1 };
+	for number in [1, 0, count, count, DSD_RATE, bits] {
+		file.extend(number.to_le_bytes());
+	}
+	file.extend((len as u64 * 8).to_le_bytes());
+	file.extend((DSF_BLOCK as u32).to_le_bytes());
+	file.extend([0; 4]);
+	file.extend(b"data");
+	file.extend((data_len as u64 + 12).to_le_bytes());
+	for start in (0..len).step_by(DSF_BLOCK) {
+		for channel in channels {
+			let mut block = channel[start..len.min(start + DSF_BLOCK)].to_vec();
+			block.resize(DSF_BLOCK, 0);
+			if highest_bit_first {
+				block.iter_mut().for_each(|b| *b = b.reverse_bits());
+			}
+			file.extend(block);
+		}
+	}
+	file
+}
+
+#[test]
+fn dsf_decodes_to_the_sound_that_went_in() {
+	// Two seconds and a bit, so that the last block isn't full.
+	let bytes = DSD_RATE as usize / 8 * 2 + 1000;
+	let channels = [dsd_sine(1000.0, bytes), dsd_sine(3000.0, bytes)];
+	let path = temp_file("sine.dsf", &dsf(&channels, false));
+	let mut dec = Decoder::open(&path).expect("open");
+	let info = dec.info().clone();
+	assert_eq!((info.spec.sample_rate, info.spec.channels), (176_400, 2));
+	assert_eq!(info.total_frames, Some(bytes as u64 / 2));
+	assert!(info.dsd && info.lossless);
+	let samples = decode_rest(&mut dec);
+	assert_eq!(samples.len(), bytes);
+
+	// The average (RMS) error, without the ends: there the wave starts and stops all at once.
+	// Most of what is left is noise above 20 kHz, which DSD always has.
+	for (channel, frequency) in [1000.0, 3000.0].into_iter().enumerate() {
+		let frames = 50..bytes / 2 - 50;
+		let count = frames.len() as f64;
+		let squares = frames.map(|i| {
+			// `dsd_sine` answers one bit late, and the middle of the filter is half a bit early.
+			let bit = i as f64 * 16.0 - 1.5;
+			let angle = std::f64::consts::TAU * frequency * bit / f64::from(DSD_RATE);
+			(f64::from(samples[i * 2 + channel]) - angle.sin() * 0.5).powi(2)
+		});
+		let error = (squares.sum::<f64>() / count).sqrt();
+		assert!(error < 0.0005, "{frequency} Hz: {error}");
+	}
+	// No click from the zeros that fill up the last block.
+	assert!(samples.iter().all(|s| s.abs() < 0.6));
+
+	// The same sound with the bits of every byte the other way round.
+	let path = temp_file("sine-msb.dsf", &dsf(&channels, true));
+	let mut other = Decoder::open(&path).expect("open");
+	assert!(decode_rest(&mut other) == samples, "different samples");
+
+	// Seeking gives the very same samples as playing up to there.
+	for millis in [1500, 20, 900, 0] {
+		dec.seek(Duration::from_millis(millis)).expect("seek");
+		let start = (millis * 176_400 / 1000) as usize * 2;
+		let rest = decode_rest(&mut dec);
+		assert!(rest == samples[start..], "after seeking to {millis} ms");
+	}
+}
+
+#[test]
+fn damaged_dsf_files_are_handled() {
+	let whole = dsf(&[dsd_sine(1000.0, 20_000), dsd_sine(1000.0, 20_000)], false);
+	// Cut off in the third group: the first two are played.
+	let cut = &whole[..92 + DSF_BLOCK * 5];
+	let mut dec = Decoder::open(temp_file("cut.dsf", cut)).expect("open");
+	assert_eq!(decode_rest(&mut dec).len(), DSF_BLOCK * 2);
+
+	// An impossible rate, no channels, and only half a header.
+	let changed = |at: usize| {
+		let mut file = whole.clone();
+		file[at..at + 4].fill(0);
+		file
+	};
+	for (name, file) in [
+		("rate.dsf", changed(56)),
+		("channels.dsf", changed(52)),
+		("header.dsf", whole[..60].to_vec()),
+	] {
+		assert!(Decoder::open(temp_file(name, &file)).is_err(), "{name}");
+	}
+}

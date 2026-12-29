@@ -1,7 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
 //! Audacious lyrics plugin, its playlist plugins and Search Tool, its file format plugins, its Blur Scope, Silence
-//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
+//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora, foobar2000 and the
 //! PlayStation 3's music visualizers and menu wave), the map
 //! data of the Earth
 //! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, ESA's Hipparcos stars, and JPL's planet positions), the built-in color themes with their licences,
@@ -83,14 +83,15 @@ const PLAYLIST_PLUGINS_TEXT: &str = "Importing and exporting playlists follows A
 
 const EFFECT_PLUGINS_URL: &str =
 	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src";
-const EFFECT_PLUGINS_TITLE: &str = "Blur Scope, Silence Removal and Extra Stereo plugins from \
-	audacious-plugins by John Lindgren, Johan Levin and others";
-/// Blur Scope is under the GPL and Silence Removal under a BSD-style licence, but none of their
-/// code (or Extra Stereo's) is used, so they are credited here rather than in [`NOTICES`] (their
+const EFFECT_PLUGINS_TITLE: &str = "Blur Scope, Winamp skins, Silence Removal and Extra Stereo \
+	plugins from audacious-plugins by John Lindgren, Johan Levin and others";
+/// Blur Scope and the skins are under the GPL and Silence Removal under a BSD-style licence, but
+/// none of their code (or Extra Stereo's) is used, so they are credited here rather than in [`NOTICES`] (their
 /// authors are listed in THIRD-PARTY-NOTICES.md).
 const EFFECT_PLUGINS_TEXT: &str = "The Blur Scope visualizers (Blur Scope, Theme Blur Scope and \
 	Dynamic Blur Scope) recreate the look of Audacious's Blur Scope: a new waveform every 30 ms \
 	while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The \
+	Spectrogram visualizers grew from the scrolling voiceprint in its Winamp skins. The \
 	Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. \
 	Only the ideas are borrowed; no code was copied.";
 
@@ -156,14 +157,27 @@ const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, ano
 	from the player; no code was copied. The fix for 32-bit stereo FLAC files does come from \
 	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
 
+const FOOBAR_URL: &str = "https://www.foobar2000.org";
+const FOOBAR_TITLE: &str = "foobar2000 by Peter Pawlowski, and its DSD Decoder component \
+	(music player)";
+/// None of foobar2000's code (or its component's) is used, so it is credited here rather than in
+/// [`NOTICES`], which holds the licences of code Audious includes.
+const FOOBAR_TEXT: &str = "How Audious plays DSD files (.dsf), the one-bit sound of Super Audio \
+	CDs, follows foobar2000's DSD Decoder, which is based on the SACD decoder project by Maxim \
+	V. Anisiutkin: the sound is converted to ordinary PCM at 176.4 kHz (192 kHz for DSD made \
+	from 48 kHz), so the volume, ReplayGain and effects work as with any other file. Audious \
+	reads the files with a decoder of its own, written from Sony's description of the format. \
+	Only the ideas are borrowed; no code was copied. Audious is not affiliated with or endorsed \
+	by foobar2000.";
+
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
 const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers \
 	and menu wave)";
 /// None of Sony's code, shaders, settings values or images are used (every scene is drawn from
 /// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
-const PS3_TEXT: &str = "The Lines, Ribbons, Canyon and Earth visualizers (with their Theme and \
-	Dynamic versions) and Classic Canyon are inspired by the music visualizers and the menu's background wave on \
+const PS3_TEXT: &str = "The Lines, Ribbons, Valleys and Earth visualizers (with their Theme and \
+	Dynamic versions), New Lines, Canyons and New Earth are inspired by the music visualizers and the menu's background wave on \
 	the PlayStation 3: silk woven from glowing threads over a sky that follows the time of day, a \
 	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
@@ -317,8 +331,7 @@ const NOTICES: &[Notice] = &[
 	},
 	Notice {
 		name: "GPUI (from Zed)",
-		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0, with \
-			a small change to its three renderers (Audious's vendor folder); the \
+		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0; the \
 			text field (ui/text_input.rs) and window frame (ui/window_frame.rs) are adapted \
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",
@@ -494,6 +507,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					SONORA_TITLE,
 					SONORA_TEXT,
 					SONORA_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"foobar-link",
+					FOOBAR_TITLE,
+					FOOBAR_TEXT,
+					FOOBAR_URL,
 					scroll,
 					window,
 					cx,
@@ -930,6 +952,7 @@ mod tests {
 			"Blur Scope",
 			"Theme Blur Scope",
 			"Dynamic Blur Scope",
+			"Spectrogram",
 			"Silence Removal",
 			"Extra Stereo",
 		] {
@@ -1004,10 +1027,18 @@ mod tests {
 	}
 
 	#[test]
-	fn credits_the_ps3_for_lines_ribbons_canyon_and_earth() {
+	fn credits_the_ps3_for_lines_ribbons_valleys_canyons_and_earth() {
 		assert!(PS3_TITLE.contains("PlayStation 3") && PS3_TITLE.contains("Sony"));
 		assert!(PS3_TITLE.contains("menu wave"));
-		for visualizer in ["Lines", "Ribbons", "Canyon", "Classic Canyon", "Earth"] {
+		for visualizer in [
+			"Lines",
+			"Ribbons",
+			"New Lines",
+			"Valleys",
+			"Canyons",
+			"Earth",
+			"New Earth",
+		] {
 			assert!(
 				PS3_TEXT.contains(visualizer),
 				"{visualizer} is not credited"
@@ -1015,6 +1046,17 @@ mod tests {
 		}
 		assert!(PS3_TEXT.contains("no code, shaders, settings or images were copied"));
 		assert!(PS3_TEXT.contains("not affiliated with or endorsed by Sony"));
+	}
+
+	#[test]
+	fn credits_foobar2000_for_its_ideas() {
+		assert_eq!(FOOBAR_URL, "https://www.foobar2000.org");
+		assert!(FOOBAR_TITLE.contains("foobar2000 by Peter Pawlowski"));
+		for part in ["DSD Decoder", "Anisiutkin", "converted to ordinary PCM"] {
+			assert!(FOOBAR_TEXT.contains(part), "{part} is not credited");
+		}
+		assert!(FOOBAR_TEXT.contains("no code was copied"));
+		assert!(FOOBAR_TEXT.contains("not affiliated with or endorsed by foobar2000"));
 	}
 
 	#[test]

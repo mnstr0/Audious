@@ -9,13 +9,13 @@
 //! sharp shapes (see [`crate::earth`]): anything only a few squares of a sheet wide would
 //! flicker as the globe drifts across them.
 
-use crate::canyon::smoothstep;
 use crate::earth_globe::{Vector, dot, plus, scaled};
 use crate::earth_maps::{
 	COLUMNS, PER_DEGREE, ROWS, Rgb, blend, blurred, cloudy_noise, every_square, filled, middle,
 	on_globe, over_patch, smaller_and_smaller,
 };
 use crate::earth_shots::compass;
+use crate::valleys::smoothstep;
 
 /// The heights of the ice sheets (see `scripts/gen-earth-ice.py`): a picture with a pixel for
 /// each of the maps' squares.

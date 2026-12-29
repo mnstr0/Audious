@@ -113,9 +113,7 @@ SOFTWARE.
 ## GPUI (from Zed)
 
 Audious is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
-as the `gpui` crate (and its `gpui_*` helper crates), version 0.3.0. Two of the helpers,
-`gpui_renderer_wgpu` and `gpui_platform_apple`, are copies in `vendor/` with one small change
-each: gradients are drawn without a dot pattern (see `vendor/README.md`).
+as the `gpui` crate (and its `gpui_*` helper crates), version 0.3.0, unchanged.
 
 Two of Audious's files are adapted from examples that ship with GPUI, and say so at the top:
 
@@ -294,6 +292,12 @@ written from scratch, so no licence terms apply. They are listed for credit:
   The look (a new waveform every 30 ms over a picture that is blurred and darkened each time,
   so old waveforms spread out like smoke) is recreated on the GPU from a model of what the
   plugin's blur does; none of its code is used.
+- Spectrogram, Theme Spectrogram and Dynamic Spectrogram visualizers (`spectrogram.rs`): the idea
+  of a scrolling picture of the sound, with a version in fiery colors, comes from the voiceprint
+  in the Winamp skins plugin in audacious-plugins (`src/skins-qt/vis.cc`, Copyright 2007-2011
+  Audacious development team; based on BMP, Copyright 2003-2004 the BMP development team, and on
+  XMMS, Copyright 1998-2003 the XMMS development team; GPL, version 3). None of its code or
+  colors are used.
 - Track notifications (`audious-gui/src/notifications.rs`): a low-urgency popup when
   a new track starts, with the title, artist and album, the cover, and Pause and Next buttons,
   after the Desktop Notifications plugin in audacious-plugins (`src/notify`, Copyright 2010
@@ -316,11 +320,20 @@ written from scratch, so no licence terms apply. They are listed for credit:
   [Sonora](https://github.com/sonorahq/sonora), a music player by the Sonora contributors (GPL,
   version 3). None of Sonora's own code is used. The 32-bit FLAC fix, from its copy of
   Symphonia, is code and is listed under "Symphonia and other MPL-2.0 crates" above.
-- Lines, Ribbons, Canyon and Earth visualizers (`lines.rs`, `silk.rs`, `canyon.rs`,
-  `canyon_scenes.rs`, `earth.rs` and the files it uses, such as `earth_light.rs` and
-  `earth_shots.rs`), with their Theme and Dynamic versions, and Classic Canyon
-  (`classic_canyon.rs`): inspired by the music visualizers and the menu's background wave in the PlayStation 3 system
-  software by Sony. Canyon has 57 scenes because the PlayStation 3's has 57 presets; only that
+- DSD files (`audious-core/src/formats/dsf.rs`, `dsd.rs`): converting DSD to PCM at 176.4 kHz (192
+  kHz for DSD made from 48 kHz), so that volume, ReplayGain and effects work on it, follows
+  [foobar2000](https://www.foobar2000.org) by Peter Pawlowski and its
+  [DSD Decoder](https://www.foobar2000.org/components/view/foo_input_dsd) component, which is based
+  on the [SACD decoder project](https://sourceforge.net/projects/sacddecoder/) by Maxim V.
+  Anisiutkin. None of their code or filters are used: the reader is written from Sony's "DSF File
+  Format Specification", and the filter is Audious's own. Audious is not affiliated with or
+  endorsed by foobar2000.
+- Lines, Ribbons, Valleys and Earth visualizers (`lines.rs`, `silk.rs`, `valleys.rs`,
+  `valleys_scenes.rs`, `earth.rs` and the files it uses, such as `earth_light.rs` and
+  `earth_shots.rs`), with their Theme and Dynamic versions, New Lines
+  (`new_lines.rs`), Canyons (`canyons.rs` and the files beside it) and New Earth
+  (`new_earth.rs` and the files beside it): inspired by the music visualizers and the menu's
+  background wave in the PlayStation 3 system software by Sony. Valleys has 57 scenes because the PlayStation 3's has 57 presets; only that
   number is the same, and every scene is made up. None of Sony's code, shaders, settings
   values or images are used; every scene, number and color is Audious's own. PlayStation is a
   trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by

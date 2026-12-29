@@ -754,6 +754,9 @@ pub struct Workspace {
 	full_visualizer_focus: FocusHandle,
 	/// Times the full-screen visualizer's now-playing card fading in and out.
 	card: CardClock,
+	/// Waits to redraw the card when it starts fading out, and when that is. Like
+	/// `cursor_timer`, replacing it cancels the old one.
+	card_timer: Option<(Instant, Task<()>)>,
 	/// Where the mouse was last seen over the full-screen visualizer, so only a real move
 	/// brings the card back.
 	last_cursor: Option<Point<Pixels>>,
@@ -979,6 +982,7 @@ impl Workspace {
 			full_visualizer: None,
 			full_visualizer_focus: cx.focus_handle(),
 			card: CardClock::default(),
+			card_timer: None,
 			last_cursor: None,
 			card_track: None,
 			cursor_hidden: false,
@@ -1714,7 +1718,12 @@ impl Workspace {
 
 	/// The full-screen visualizer: the visualizer alone, filling the window, and the
 	/// now-playing card over it. A double-click goes back to the normal window.
-	fn render_full_visualizer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_full_visualizer(
+		&mut self,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
+		self.keep_card_moving(window, cx);
 		if self.cursor_hidden {
 			crate::pointer::hide_until_moved(cx);
 		}
@@ -1794,16 +1803,46 @@ impl Workspace {
 		}
 	}
 
+	/// Have the now-playing card drawn again when its look changes next: on the next frame
+	/// while it fades, or after one long wait while it holds still, so a still card doesn't
+	/// redraw the whole window (visualizer included) at every refresh of the monitor.
+	fn keep_card_moving(&mut self, window: &Window, cx: &mut Context<Self>) {
+		let stays = self.state.read(cx).settings.keep_full_screen_info;
+		let now = Instant::now();
+		let wait = match self.card.next_change(now, stays) {
+			Some(wait) if !wait.is_zero() => wait,
+			change => {
+				self.card_timer = None;
+				if change.is_some() {
+					window.request_animation_frame();
+				}
+				return;
+			}
+		};
+		let due = now + wait;
+		// The visualizer redraws the workspace many times a second: keep the timer already
+		// waiting for this moment rather than starting a new one each time.
+		if self.card_timer.as_ref().is_some_and(|(at, _)| *at == due) {
+			return;
+		}
+		let timer = cx.spawn(async move |this, cx| {
+			cx.background_executor().timer(wait).await;
+			// Fails only if the window has closed: nothing to draw then.
+			let _ = this.update(cx, |this, cx| {
+				this.card_timer = None;
+				cx.notify();
+			});
+		});
+		self.card_timer = Some((due, timer));
+	}
+
 	/// The full-screen visualizer's now-playing card, or nothing when no track is playing or
-	/// the card has faded away. While it is fading or showing, asks for the next frame so the
-	/// fade keeps moving. With "Keep track info on screen" on, it never fades away.
+	/// the card has faded away. [`Self::keep_card_moving`] keeps its fades moving. With "Keep
+	/// track info on screen" on, it never fades away.
 	fn render_card(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
 		let s = self.state.read(cx);
 		let stays = s.settings.keep_full_screen_info;
 		let now = Instant::now();
-		if self.card.is_running(now, stays) {
-			window.request_animation_frame();
-		}
 		let opacity = self.card.opacity(now, stays);
 		if opacity <= 0.0 {
 			return None;
@@ -2260,7 +2299,20 @@ impl Workspace {
 		.detach();
 	}
 
-	/// Playlist ▸ Remove Duplicates: take out every extra copy of a file in the current playlist
+	/// Playlist ▸ Remove Duplicate Playlists: close every extra copy of a playlist and say how
+	/// many went (Reopen Closed Playlist brings them back).
+	fn remove_duplicate_playlists(
+		&mut self,
+		_: &RemoveDuplicatePlaylists,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let removed = update_state(&self.state, cx, |s| s.remove_duplicate_playlists());
+		let note = duplicate_playlists_removed_message(removed);
+		window.push_notification(Notification::info(note), cx);
+	}
+
+	/// Playlist ▸ Remove Duplicate Tracks: take out every extra copy of a file in the current playlist
 	/// and say how many went (Undo brings them back).
 	fn remove_duplicates(
 		&mut self,
@@ -3631,6 +3683,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::open_files))
 			.on_action(cx.listener(Self::import_playlist))
 			.on_action(cx.listener(Self::export_playlist))
+			.on_action(cx.listener(Self::remove_duplicate_playlists))
 			.on_action(cx.listener(Self::remove_duplicates))
 			.on_action(cx.listener(Self::export_all_playlists))
 			.on_action(cx.listener(Self::import_from_audacious))
@@ -3718,7 +3771,19 @@ fn scroll_seeks(held: &Modifiers) -> bool {
 	*held == Modifiers::alt()
 }
 
-/// The note shown after Playlist ▸ Remove Duplicates took `removed` tracks out of `playlist`.
+/// The note shown after Playlist ▸ Remove Duplicate Playlists closed `removed` playlists. It
+/// says how to get them back, because Undo doesn't reopen playlists.
+fn duplicate_playlists_removed_message(removed: usize) -> String {
+	match removed {
+		0 => "No duplicate playlists".into(),
+		1 => "Removed 1 duplicate playlist. Reopen Closed Playlist brings it back.".into(),
+		n => format!(
+			"Removed {n} duplicate playlists. Reopen Closed Playlist brings them back one by one."
+		),
+	}
+}
+
+/// The note shown after Playlist ▸ Remove Duplicate Tracks took `removed` tracks out of `playlist`.
 fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 	match removed {
 		0 => format!("No duplicate tracks in \u{201c}{playlist}\u{201d}"),
@@ -3840,6 +3905,22 @@ mod tests {
 	fn dim_layer_uses_the_chosen_strength() {
 		assert_eq!(dim_layer_ends(false, 0.15), (0.0, 0.15));
 		assert_eq!(dim_layer_ends(true, 0.25), (0.25, 0.0));
+	}
+
+	#[test]
+	fn duplicate_playlists_removed_message_counts_playlists() {
+		assert_eq!(
+			duplicate_playlists_removed_message(0),
+			"No duplicate playlists"
+		);
+		assert_eq!(
+			duplicate_playlists_removed_message(1),
+			"Removed 1 duplicate playlist. Reopen Closed Playlist brings it back."
+		);
+		assert_eq!(
+			duplicate_playlists_removed_message(3),
+			"Removed 3 duplicate playlists. Reopen Closed Playlist brings them back one by one."
+		);
 	}
 
 	#[test]

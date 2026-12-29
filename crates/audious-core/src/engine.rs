@@ -1197,6 +1197,7 @@ impl Engine {
 			self.shared.volume(),
 			self.exclusive_access,
 		);
+		path.dsd_source = info.dsd;
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
 		path.mono = self.config.mono && sink.output.format.channels == 2;

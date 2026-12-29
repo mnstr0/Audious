@@ -89,6 +89,9 @@ pub struct AppState {
 	/// The row just sent to the engine to play, until the engine reports it has started. In
 	/// that gap `now` still describes the previous track, so its index must not be used.
 	starting_row: Option<usize>,
+	/// How far into its track `starting_row` will start. Only used while that is set, because
+	/// `position` still describes the previous track in that gap.
+	starting_position: Duration,
 	/// State of the shuffle random number generator.
 	rng: u64,
 
@@ -362,7 +365,8 @@ fn unreachable_message(path: &Path) -> String {
 		Check the connection, then press play again."
 	)
 }
-/// How many closed tabs [`AppState::reopen_closed_playlist`] can bring back.
+/// How many closed tabs [`AppState::reopen_closed_playlist`] can bring back. Removing duplicate
+/// playlists may go over this, so that all of them can be brought back.
 const MAX_CLOSED_PLAYLISTS: usize = 20;
 /// How many removals and pastes [`AppState::undo_edit`] can step back through.
 const MAX_EDIT_HISTORY: usize = 50;
@@ -438,6 +442,7 @@ impl AppState {
 			playing_playlist: None,
 			queue: Vec::new(),
 			starting_row: None,
+			starting_position: Duration::ZERO,
 			rng: seed(),
 			library: Arc::new(Index::default()),
 			track_lookup: HashMap::new(),
@@ -769,6 +774,7 @@ impl AppState {
 		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
 		self.starting_row = Some(row);
+		self.starting_position = position.unwrap_or(Duration::ZERO);
 		// Before the queue, so its first track starts at the right gain.
 		self.update_replay_gain();
 		if paused {
@@ -1184,7 +1190,7 @@ impl AppState {
 		Some((
 			playlist,
 			row,
-			self.position,
+			self.playing_position().0,
 			self.transport == Transport::Paused,
 		))
 	}
@@ -1287,7 +1293,7 @@ impl AppState {
 		let Some(row) = self.current_row() else {
 			return;
 		};
-		let position_ms = self.position.as_millis() as u64;
+		let position_ms = self.playing_position().0.as_millis() as u64;
 		let Some(p) = self.session.playlists.get_mut(playlist) else {
 			return;
 		};
@@ -1323,6 +1329,8 @@ impl AppState {
 
 	pub fn seek(&mut self, to: Duration) {
 		self.position = to;
+		// If a track is still starting, the engine applies the seek to that one.
+		self.starting_position = to;
 		self.seek_generation += 1;
 		self.send(Command::Seek(to));
 	}
@@ -1447,7 +1455,7 @@ impl AppState {
 		self.remember_edit(removed);
 	}
 
-	/// Playlist ▸ Remove Duplicates: take out every extra copy of a file in a playlist, keeping
+	/// Playlist ▸ Remove Duplicate Tracks: take out every extra copy of a file in a playlist, keeping
 	/// one copy of each (see [`duplicate_rows`]). Undo brings them back like any removal.
 	/// Returns how many tracks were removed.
 	pub fn remove_duplicates(&mut self, playlist: usize) -> usize {
@@ -1800,13 +1808,44 @@ impl AppState {
 		if playlist >= self.session.playlists.len() {
 			return;
 		}
+		self.close_and_remember(playlist);
+		// Drop the oldest closed tab if there are too many.
+		if self.closed_playlists.len() > MAX_CLOSED_PLAYLISTS {
+			self.closed_playlists.remove(0);
+		}
+	}
+
+	/// Playlist ▸ Remove Duplicate Playlists: close every extra copy of a playlist, keeping one
+	/// of each (see [`duplicate_playlists`]). If the shown playlist goes, its kept copy is shown
+	/// instead. [`Self::reopen_closed_playlist`] brings them back. Returns how many were closed.
+	pub fn remove_duplicate_playlists(&mut self) -> usize {
+		let duplicates = duplicate_playlists(&self.session.playlists, self.playing_playlist);
+		if duplicates.is_empty() {
+			return 0;
+		}
+		let active = self.session.active;
+		let shown = duplicates
+			.iter()
+			.find(|(copy, _)| *copy == active)
+			.map_or(active, |(_, kept)| *kept);
+		// Last tab first, so closing one doesn't change the positions of those still to close.
+		for (copy, _) in duplicates.iter().rev() {
+			self.close_and_remember(*copy);
+		}
+		let closed_before = duplicates.iter().filter(|(copy, _)| *copy < shown).count();
+		self.session.active = shown - closed_before;
+		duplicates.len()
+	}
+
+	/// Close the tab at `playlist`, which must exist, and keep it so it can be reopened.
+	fn close_and_remember(&mut self, playlist: usize) {
 		if self.playing_playlist == Some(playlist) {
 			// The engine answers with `Event::Stopped`, which clears the now-playing display.
 			self.stop();
 			self.queue.clear();
 		}
 		let closed = self.session.playlists.remove(playlist);
-		self.remember_closed(playlist, closed);
+		self.closed_playlists.push((playlist, closed));
 		self.last_selected.remove(&playlist);
 		self.renumber_last_selected(|p| if p > playlist { p - 1 } else { p });
 		// The undo history refers to tabs by position, and closing shifts the tabs after this
@@ -1884,14 +1923,6 @@ impl AppState {
 			.into_iter()
 			.map(|(playlist, track)| (new_position(playlist), track))
 			.collect();
-	}
-
-	/// Keep a closed tab so it can be reopened, dropping the oldest if there are too many.
-	fn remember_closed(&mut self, position: usize, playlist: Playlist) {
-		self.closed_playlists.push((position, playlist));
-		if self.closed_playlists.len() > MAX_CLOSED_PLAYLISTS {
-			self.closed_playlists.remove(0);
-		}
 	}
 
 	/// Bring back the most recently closed tab at the position it had, and make it active.
@@ -2015,7 +2046,7 @@ impl AppState {
 		Some(audious_library::settings::Resume {
 			playlist,
 			track,
-			position_ms: self.position.as_millis() as u64,
+			position_ms: self.playing_position().0.as_millis() as u64,
 		})
 	}
 
@@ -2038,6 +2069,21 @@ impl AppState {
 		(self.playing_playlist == Some(playlist))
 			.then(|| self.current_row())
 			.flatten()
+	}
+
+	/// How far into the track on [`Self::playing_row`] playback is, and how long that track is
+	/// (`None` if unknown). While a track is starting, `position` and `duration` still describe
+	/// the one before it, so this gives where the new track will start instead.
+	pub fn playing_position(&self) -> (Duration, Option<Duration>) {
+		let Some(row) = self.starting_row else {
+			return (self.position, self.duration);
+		};
+		let length = self
+			.playing_playlist
+			.and_then(|p| self.session.playlists.get(p)?.tracks.get(row))
+			.and_then(|path| self.track(path))
+			.map(|t| t.duration());
+		(self.starting_position, length)
 	}
 
 	/// The row `playlist` was left on when another playlist started playing, where it will
@@ -2073,6 +2119,32 @@ fn same_tracks(a: &[PathBuf], b: &[PathBuf]) -> bool {
 	a.sort_unstable();
 	b.sort_unstable();
 	a == b
+}
+
+/// Whether two playlists are copies of each other: the same name and the same tracks, in any
+/// order.
+fn same_playlist(a: &Playlist, b: &Playlist) -> bool {
+	a.name == b.name && same_tracks(&a.tracks, &b.tracks)
+}
+
+/// The playlists that are copies of another one (see [`same_playlist`]), in ascending order,
+/// each with the position of the copy that stays: `(copy, kept)`. The first copy is kept, except
+/// that the playlist `keep` (the playing one) always stays, so playback never stops.
+fn duplicate_playlists(playlists: &[Playlist], keep: Option<usize>) -> Vec<(usize, usize)> {
+	let mut duplicates = Vec::new();
+	for (i, playlist) in playlists.iter().enumerate() {
+		// Look at the playing playlist first, then at all of them from the left.
+		let kept = keep
+			.into_iter()
+			.chain(0..i)
+			.find(|&k| playlists.get(k).is_some_and(|p| same_playlist(p, playlist)));
+		if let Some(kept) = kept
+			&& kept != i
+		{
+			duplicates.push((i, kept));
+		}
+	}
+	duplicates
 }
 
 /// The rows of `tracks` that repeat a file already in the list, in ascending order. The first
@@ -2310,7 +2382,7 @@ fn snap_volume(volume: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 
 	#[test]
@@ -2815,6 +2887,7 @@ mod tests {
 			container: "FLAC".into(),
 			codec: "FLAC".into(),
 			lossless: true,
+			dsd: false,
 			spec: StreamSpec {
 				sample_rate: 44_100,
 				channels: 2,
@@ -2850,6 +2923,16 @@ mod tests {
 
 	fn path() -> SignalPath {
 		path_at(1.0)
+	}
+
+	/// The engine's report that queue entry `index`, the file `file`, has started.
+	pub(crate) fn track_started(index: usize, file: &str) -> Event {
+		Event::TrackStarted {
+			index,
+			info: Box::new(info(file)),
+			output: output(),
+			path: path(),
+		}
 	}
 
 	#[test]
@@ -3297,6 +3380,44 @@ mod tests {
 		let length = Duration::from_secs(172);
 		assert_eq!(s.left_position(0), Some((at, Some(length))));
 		assert_eq!(s.left_position(1), None, "B is the one playing now");
+	}
+
+	#[test]
+	fn a_starting_track_does_not_borrow_the_old_tracks_position() {
+		let mut s = playing_a_at_42s(1);
+		let length = Duration::from_secs(100);
+		s.duration = Some(length);
+		let track = |path: &str| Track {
+			path: path.into(),
+			duration_ms: 100_000,
+			..Default::default()
+		};
+		s.set_library(LoadedLibrary::new(Arc::new(Index::new(
+			vec![],
+			vec![track("/m/b.flac"), track("/m/d.flac")],
+		))));
+		let at = Duration::from_secs(42);
+		assert_eq!(s.playing_position(), (at, Some(length)));
+
+		// B starts from the top, even while A's last position updates still arrive.
+		s.play_playlist(1, 0);
+		s.apply_event(Event::Position {
+			position: Duration::from_secs(43),
+			duration: Some(length),
+			underruns: 0,
+		});
+		assert_eq!(s.playing_position(), (Duration::ZERO, Some(length)));
+		let resume = s.resume_point().expect("B is starting");
+		assert_eq!((resume.playlist, resume.position_ms), (1, 0));
+
+		// Going back to A before B was heard: A carries on at 42 s, and B is left at its top.
+		s.play_playlist_from_last_played(0);
+		assert_eq!(s.playing_position(), (at, Some(length)));
+		assert_eq!(s.left_position(1), Some((Duration::ZERO, Some(length))));
+
+		// A seek before the track is heard moves where it will start.
+		s.seek(Duration::from_secs(60));
+		assert_eq!(s.playing_position().0, Duration::from_secs(60));
 	}
 
 	#[test]
@@ -3921,6 +4042,65 @@ mod tests {
 		assert_eq!(s.remove_duplicates(p), 0, "nothing left to remove");
 		s.undo_edit();
 		assert_eq!(s.session.playlists[p].tracks, tracks);
+	}
+
+	/// A state with a playlist for each `(name, tracks)`.
+	fn state_with_playlists(playlists: &[(&str, &[&str])]) -> AppState {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		for (name, tracks) in playlists {
+			s.new_playlist(*name, tracks.iter().map(PathBuf::from).collect());
+		}
+		s
+	}
+
+	#[test]
+	fn duplicate_playlists_need_the_same_name_and_tracks() {
+		let s = state_with_playlists(&[
+			("A", &["/1", "/2"]),
+			("A", &["/2", "/1"]), // another order: a copy
+			("B", &["/1", "/2"]), // another name
+			("A", &["/1"]),       // other tracks
+			("A", &["/1", "/2"]), // a copy
+		]);
+		let playlists = &s.session.playlists;
+		assert_eq!(duplicate_playlists(playlists, None), [(1, 0), (4, 0)]);
+		// The playing copy stays; the others go instead.
+		assert_eq!(duplicate_playlists(playlists, Some(4)), [(0, 4), (1, 4)]);
+		assert_eq!(duplicate_playlists(playlists, Some(2)), [(1, 0), (4, 0)]);
+	}
+
+	#[test]
+	fn removing_duplicate_playlists_keeps_the_shown_and_playing_ones() {
+		let mut s = state_with_playlists(&[
+			("A", &["/1"]),
+			("B", &["/2"]),
+			("A", &["/1"]),
+			("C", &["/3"]),
+			("B", &["/2"]),
+		]);
+		s.start_queue(2, 0, None, false); // the second A plays
+		s.session.active = 4; // the second B is shown
+
+		assert_eq!(s.remove_duplicate_playlists(), 2);
+		assert_eq!(tab_names(&s), ["B", "A", "C"]);
+		assert_eq!(s.playing_playlist, Some(1), "A still plays");
+		assert_eq!(s.session.active, 0, "the kept B is shown");
+		assert_eq!(s.remove_duplicate_playlists(), 0, "nothing left to remove");
+
+		// Both come back where they were.
+		s.reopen_closed_playlist();
+		s.reopen_closed_playlist();
+		assert_eq!(tab_names(&s), ["A", "B", "A", "C", "B"]);
+	}
+
+	#[test]
+	fn every_removed_duplicate_playlist_can_be_reopened() {
+		let copies = MAX_CLOSED_PLAYLISTS + 5;
+		let mut s = state_with_playlists(&vec![("A", &["/1"][..]); copies + 1]);
+		assert_eq!(s.remove_duplicate_playlists(), copies);
+		assert_eq!(s.session.playlists.len(), 1);
+		while s.reopen_closed_playlist().is_some() {}
+		assert_eq!(s.session.playlists.len(), copies + 1);
 	}
 
 	#[test]

@@ -15,7 +15,7 @@ use gpui::{Hsla, RenderImage};
 use image::imageops::{self, FilterType};
 use image::{Frame, ImageBuffer, Rgba};
 
-use crate::ui::{DEFAULT_SUCCESS, DEFAULT_WARNING, mix};
+use crate::ui::{DEFAULT_SUCCESS, DEFAULT_WARNING, Theme, mix};
 
 /// Stop making smaller copies once the longer side would drop below this (pixels).
 const SMALLEST_COPY: u32 = 64;
@@ -82,7 +82,8 @@ fn half_size(image: &RenderImage) -> Option<RenderImage> {
 }
 
 /// `image` redrawn in two colors: black becomes `dark`, white becomes `light`, and greys land in
-/// between. Some styles draw small covers this way. `None` if the image has no pixels.
+/// between. Some styles draw covers this way (see [`two_colors`]). Only the first frame of an
+/// animated cover is kept. `None` if the image has no pixels.
 pub fn in_two_colors(image: &RenderImage, light: Hsla, dark: Hsla) -> Option<Arc<RenderImage>> {
 	let size = image.size(0);
 	// One shade for each brightness, worked out once rather than for every pixel.
@@ -104,6 +105,16 @@ pub fn in_two_colors(image: &RenderImage, light: Hsla, dark: Hsla) -> Option<Arc
 		.collect();
 	let picture = ImageBuffer::from_raw(size.width.into(), size.height.into(), inked)?;
 	Some(Arc::new(RenderImage::new(vec![Frame::new(picture)])))
+}
+
+/// The `(light, dark)` colors of `theme` for [`in_two_colors`]. The lighter one is for the bright
+/// parts, so that a light theme doesn't turn covers into negatives.
+pub fn two_colors(theme: &Theme) -> (Hsla, Hsla) {
+	if theme.dark {
+		(theme.bar, theme.background)
+	} else {
+		(theme.background, theme.bar)
+	}
 }
 
 /// The copy to draw in a square box `box_pixels` physical pixels wide: the smallest one whose
@@ -1046,6 +1057,20 @@ mod tests {
 		assert_eq!(bytes[4..8], [0x53, 0x96, 0xf5, 255], "white is the ink");
 		assert!(bytes[10] > 0x0f && bytes[10] < 0xf5, "red is in between");
 		assert_eq!(bytes[11], 128, "see-through stays see-through");
+	}
+
+	#[test]
+	fn bright_parts_get_the_lighter_color_in_dark_and_light_themes() {
+		for dark in [true, false] {
+			let background = gpui::rgb(if dark { 0x000000 } else { 0xffffff }).into();
+			let bar = gpui::rgb(0x808080).into();
+			let theme = Theme::from_colors(dark, |key| match key {
+				"background" => Some(background),
+				_ => Some(bar),
+			});
+			let (light_color, dark_color) = two_colors(&theme);
+			assert!(light_color.l > dark_color.l, "dark theme: {dark}");
+		}
 	}
 
 	#[test]

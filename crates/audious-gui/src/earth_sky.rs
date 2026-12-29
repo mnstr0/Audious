@@ -24,7 +24,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{Bounds, BoxShadow, Corners, Hsla, Pixels, Point, Window, fill, hsla, point, px, size};
 
-use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
 use crate::earth_eclipse::{covered_by_earth, moon_at, near_earths_shadow};
 use crate::earth_globe::{
@@ -36,6 +35,7 @@ use crate::earth_moon_path::moon_on_path;
 use crate::earth_planets::{Planet, planets_at};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
+use crate::valleys::smoothstep;
 
 /// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
 /// away to nothing. Only stars brighter than [`STAR_FULL`] are drawn bigger (see

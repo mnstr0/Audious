@@ -5,28 +5,30 @@
 //! and the clouds. These are our own versions of that idea. The ground's
 //! color follows the climate at each latitude; dry land and mountains are painted
 //! over it as sharp shapes (see [`crate::earth`]), then the snow and ice (see
-//! [`crate::earth_ice`] for the ice sheets), as a grid would blur them. The clouds are made up, from smooth random patterns stretched
-//! and curled the way weather is.
+//! [`crate::earth_ice`] for the ice sheets), as a grid would blur them. The clouds are made up, the
+//! same way as New Earth's (see [`crate::new_earth_weather`]), on a finer map of their own.
 //!
-//! Each map is a grid of [`COLUMNS`] by [`ROWS`] squares, a quarter of a degree each. Working
-//! them out takes a moment, so it is done away from the window (see [`Maps::new`]). The ground is
+//! Each map of the ground is a grid of [`COLUMNS`] by [`ROWS`] squares, a quarter of a degree
+//! each. Working them out takes a moment, so it is done away from the window (see [`Maps::new`]). The ground is
 //! worked out once; the clouds are new for every visit to Earth, and again each time its film has
 //! shown all its shots.
 
 use std::sync::OnceLock;
 use std::thread;
 
-use crate::canyon::smoothstep;
 use crate::earth_globe::{Vector, degrees};
 use crate::earth_ice::IceSheets;
 use crate::earth_land::{ICE, LAND, NEAR_DESERT, SAND, WATER};
 use crate::lines::unit;
+use crate::new_earth_weather::Weather;
+use crate::valleys::smoothstep;
 
 /// How many squares the maps are across and down.
 pub const COLUMNS: usize = 1440;
 pub const ROWS: usize = 720;
-/// How many maps of the clouds there are, each half as wide and high as the last.
-const CLOUD_MAPS: usize = 5;
+/// How many ever smaller maps are kept of what is seen from near and far (see
+/// [`smaller_and_smaller`]), each half as wide and high as the last.
+const SMALLER_MAPS: usize = 5;
 /// How many squares a degree is.
 pub const PER_DEGREE: f32 = COLUMNS as f32 / 360.0;
 /// The ground's colors (red, green and blue as a screen shows them, 0 to 1), by its climate
@@ -48,19 +50,17 @@ const DESERT: [Rgb; 2] = [[0.55, 0.43, 0.26], [0.74, 0.56, 0.35]];
 /// Red, green and blue, 0 to 1.
 pub type Rgb = [f32; 3];
 
-/// The maps, a value for each square, row by row from the north pole, each row from longitude
-/// -180 eastwards.
+/// The maps of the ground and the clouds over it.
 pub struct Maps {
 	ground: &'static Ground,
 	/// Which weather the clouds are (see [`Maps::new`]).
 	weather: u32,
-	/// How thick the clouds are (0 to 255), then the same map with squares twice as wide, and
-	/// so on (see [`halved`]).
-	clouds: Vec<Vec<u8>>,
+	clouds: Weather,
 }
 
-/// The maps of the ground, which never change.
-struct Ground {
+/// The maps of the ground, which never change: a value for each square, row by row from the north
+/// pole, each row from longitude -180 eastwards.
+pub struct Ground {
 	/// The land's color, as it would be in full sunlight (0 to 255).
 	color: Vec<[u8; 3]>,
 	/// How much of the square is sea (0 to 255).
@@ -129,39 +129,10 @@ fn place_on_map(p: Vector, level: usize) -> (f32, f32) {
 	)
 }
 
-/// The value (0 to 255) in direction `p` of a `map` halved `level` times, feathered: a mix of
-/// the nine squares round it. Mixing only four, as [`Spot`] does, bends sharply from square to
-/// square, which shows as steps along the edge of a bright cloud.
-fn feathered(map: &[u8], p: Vector, level: usize) -> f32 {
-	let (columns, rows) = (COLUMNS >> level, ROWS >> level);
-	let (x, y) = place_on_map(p, level);
-	let (column, row) = (x.round(), y.round());
-	// How much the square before, the nearest and the one after count, `off` (-0.5 to 0.5)
-	// from the nearest one's middle. They always add up to 1.
-	let shares = |off: f32| {
-		[
-			0.5 * (0.5 - off).powi(2),
-			0.75 - off * off,
-			0.5 * (0.5 + off).powi(2),
-		]
-	};
-	let (across, down) = (shares(x - column), shares(y - row));
-	let mut sum = 0.0;
-	for (j, down) in (-1..).zip(down) {
-		let row = (row as i32 + j).clamp(0, rows as i32 - 1) as usize;
-		for (i, across) in (-1..).zip(across) {
-			// Past either edge of the map, longitude carries on from the other.
-			let column = (column as i32 + i).rem_euclid(columns as i32) as usize;
-			sum += across * down * f32::from(map[row * columns + column]);
-		}
-	}
-	sum
-}
-
 /// The angle (degrees) whose tangent is `y / x`, in the right quarter turn, like `atan2`. It is
 /// worked out with a short formula that is off by a hundredth of a degree at most, far less than
 /// a map's square, because the maps are looked at tens of thousands of times a frame.
-fn quick_angle(y: f32, x: f32) -> f32 {
+pub fn quick_angle(y: f32, x: f32) -> f32 {
 	let (long, short) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
 	let t = short / long.max(1e-20);
 	let s = t * t;
@@ -180,6 +151,24 @@ fn quick_angle(y: f32, x: f32) -> f32 {
 }
 
 impl Ground {
+	/// The maps, worked out the first time they are needed, then kept. That takes a noticeable
+	/// moment, so call it away from the window's own thread.
+	pub fn shared() -> &'static Self {
+		static GROUND: OnceLock<Ground> = OnceLock::new();
+		GROUND.get_or_init(Ground::new)
+	}
+
+	/// The ground's color in direction `p` from the Earth's middle (one unit long).
+	pub fn color(&self, p: Vector) -> Rgb {
+		let spot = Spot::new(p);
+		[0, 1, 2].map(|channel| spot.mixed(|square| f32::from(self.color[square][channel])) / 255.0)
+	}
+
+	/// How much of the ground in direction `p` is sea (0 to 1).
+	pub fn sea(&self, p: Vector) -> f32 {
+		Spot::new(p).mixed(|square| f32::from(self.sea[square])) / 255.0
+	}
+
 	/// Work them out.
 	fn new() -> Self {
 		let land = filled(LAND);
@@ -219,14 +208,10 @@ impl Maps {
 	/// different sky full of them. It takes a noticeable moment, so call it away from the
 	/// window's own thread.
 	pub fn new(weather: u32) -> Self {
-		static GROUND: OnceLock<Ground> = OnceLock::new();
 		Maps {
-			ground: GROUND.get_or_init(Ground::new),
+			ground: Ground::shared(),
 			weather,
-			clouds: smaller_and_smaller(every_square(|square| {
-				let (longitude, latitude) = middle(square);
-				(cloud_cover(longitude, latitude, weather) * 255.0) as u8
-			})),
+			clouds: Weather::new(weather),
 		}
 	}
 
@@ -237,10 +222,7 @@ impl Maps {
 
 	/// The ground's color in direction `p` from the Earth's middle (one unit long).
 	pub fn ground(&self, p: Vector) -> Rgb {
-		let spot = Spot::new(p);
-		[0, 1, 2].map(|channel| {
-			spot.mixed(|square| f32::from(self.ground.color[square][channel])) / 255.0
-		})
+		self.ground.color(p)
 	}
 
 	/// The color of the ice sheets in direction `p`, with the sun in direction `sun`, and how
@@ -251,34 +233,26 @@ impl Maps {
 
 	/// How much of the ground in direction `p` is sea (0 to 1).
 	pub fn sea(&self, p: Vector) -> f32 {
-		Spot::new(p).mixed(|square| f32::from(self.ground.sea[square])) / 255.0
+		self.ground.sea(p)
 	}
 
-	/// How thick the clouds are in direction `p` (0 to 1), on average over a patch `across`
-	/// wide (an angle, radians). Looking at one spot instead would miss or catch thin wisps by
-	/// chance, so they would flicker as they move. Their edges are feathered (see [`feathered`]).
-	pub fn clouds(&self, p: Vector, across: f32) -> f32 {
-		let at = |level: usize| feathered(&self.clouds[level], p, level) / 255.0;
-		between_maps(self.clouds.len(), across, at)
+	/// The clouds, each `weather` a different sky.
+	pub fn clouds(&self) -> &Weather {
+		&self.clouds
 	}
 }
 
 /// The value (0 to 1) of a map in direction `p`, on average over a patch `across` wide (an angle,
 /// radians). `maps` are the map and its smaller versions (see [`smaller_and_smaller`]).
 pub fn over_patch(maps: &[Vec<u8>], p: Vector, across: f32) -> f32 {
-	between_maps(maps.len(), across, |level| {
+	let at = |level: usize| {
 		Spot::on_map(p, level).mixed(|square| f32::from(maps[level][square])) / 255.0
-	})
-}
-
-/// The mix of the two out of `count` ever smaller maps whose squares are nearest to `across`
-/// wide (an angle, radians), where `at` gives the value on the map halved so many times.
-fn between_maps(count: usize, across: f32, at: impl Fn(usize) -> f32) -> f32 {
+	};
 	// The map whose squares are about that wide, blended with the next so no change shows.
 	let level = (across.to_degrees() * PER_DEGREE)
 		.max(1.0)
 		.log2()
-		.min((count - 1) as f32);
+		.min((maps.len() - 1) as f32);
 	let (finer, share) = (level as usize, level.fract());
 	if share < 0.01 {
 		return at(finer);
@@ -286,10 +260,10 @@ fn between_maps(count: usize, across: f32, at: impl Fn(usize) -> f32) -> f32 {
 	at(finer) * (1.0 - share) + at(finer + 1) * share
 }
 
-/// `map`, then the same halved again and again (see [`halved`]): [`CLOUD_MAPS`] in all.
+/// `map`, then the same halved again and again (see [`halved`]): [`SMALLER_MAPS`] in all.
 pub fn smaller_and_smaller(map: Vec<u8>) -> Vec<Vec<u8>> {
 	let mut maps = vec![map];
-	for level in 1..CLOUD_MAPS {
+	for level in 1..SMALLER_MAPS {
 		let next = halved(&maps[level - 1], COLUMNS >> (level - 1));
 		maps.push(next);
 	}
@@ -478,45 +452,6 @@ fn climate(latitude: f32) -> Rgb {
 		}
 	}
 	CLIMATE[CLIMATE.len() - 1].1
-}
-
-/// How thick the clouds are over a place (degrees), 0 to 1. Each `weather` is a different sky:
-/// it changes all the random patterns below.
-///
-/// Real clouds from orbit are thin, torn streaks, not round puffs: winds stretch them mostly
-/// east to west, and storms curl them into commas. So a smooth random pattern is read not at
-/// the place itself but at a place *pushed aside* by other random patterns, which draws its
-/// lumps out into curling wisps. Where clouds gather follows the real Earth: along the
-/// equator, in the storm belts half way to the poles, and few over the dry belts between.
-fn cloud_cover(longitude: f32, latitude: f32, weather: u32) -> f32 {
-	let p = on_globe(longitude, latitude);
-	let cloudy_noise = |p: Vector, scale: f32, seed: u32, octaves: u32| {
-		cloudy_noise(p, scale, seed ^ weather, octaves)
-	};
-	let push = |seed: u32, size: f32| {
-		(
-			cloudy_noise(p, size, seed, 3) - 0.5,
-			cloudy_noise(p, size, seed + 1, 3) - 0.5,
-			cloudy_noise(p, size, seed + 2, 3) - 0.5,
-		)
-	};
-	let (broad, curl) = (push(21, 2.2), push(31, 6.0));
-	let moved = (
-		p.0 + 0.55 * broad.0 + 0.16 * curl.0,
-		p.1 + 0.30 * broad.1 + 0.16 * curl.1,
-		p.2 + 0.55 * broad.2 + 0.16 * curl.2,
-	);
-	// Squeezed from north to south, so its lumps are longer from east to west.
-	let stretched = (moved.0, 2.0 * moved.1, moved.2);
-	let systems = cloudy_noise(stretched, 3.2, 41, 3);
-	let wisps = cloudy_noise(stretched, 13.0, 51, 6);
-	let specks = cloudy_noise(p, 48.0, 61, 3);
-	let lat = latitude.abs();
-	let belts = 0.10 * (-(lat / 9.0).powi(2)).exp() + 0.12 * (-((lat - 55.0) / 16.0).powi(2)).exp()
-		- 0.09 * (-((lat - 24.0) / 10.0).powi(2)).exp();
-	let gathered = smoothstep(0.47, 0.74, systems + belts);
-	let torn = smoothstep(0.49, 0.66, 0.8 * wisps + 0.2 * specks + 0.13 * gathered);
-	(gathered * torn).min(1.0)
 }
 
 /// Smooth random patterns of `octaves` sizes added up, each half the size and strength of the
@@ -815,45 +750,18 @@ mod tests {
 	fn halving_a_map_keeps_its_average_and_its_places() {
 		// One white square in the bottom right corner of a map 4 wide and 2 high.
 		assert_eq!(halved(&[0, 0, 0, 0, 0, 0, 0, 200], 4), [0, 50]);
-		// Clouds over a wide patch are the average of those over it.
+		// The value over a wide patch is the average of those in it.
 		let mut map = vec![0; COLUMNS * ROWS];
 		for row in map.chunks_mut(COLUMNS) {
 			for pair in row.chunks_mut(2) {
 				pair[0] = 200;
 			}
 		}
-		let clouds = smaller_and_smaller(map);
-		let maps = Maps {
-			clouds,
-			..Maps::new(0)
-		};
+		let maps = smaller_and_smaller(map);
 		let square = (1.0 / PER_DEGREE).to_radians();
 		for longitude in [0.0, 0.1, 0.3, -179.95] {
-			let wide = maps.clouds(on_globe(longitude, 10.0), 2.0 * square);
+			let wide = over_patch(&maps, on_globe(longitude, 10.0), 2.0 * square);
 			assert!((wide - 100.0 / 255.0).abs() < 0.01, "{wide}");
-		}
-	}
-
-	#[test]
-	fn cloud_edges_are_feathered_without_sharp_bends() {
-		// Clear sky west of longitude 0, solid cloud east of it.
-		let mut map = vec![0; COLUMNS * ROWS];
-		for row in map.chunks_mut(COLUMNS) {
-			row[COLUMNS / 2..].fill(255);
-		}
-		let maps = Maps {
-			clouds: smaller_and_smaller(map),
-			..Maps::new(0)
-		};
-		// Looked at ten times in every square, from two squares before the edge to two after.
-		let covers: Vec<f32> = (-20..=20)
-			.map(|k| maps.clouds(on_globe(k as f32 / 10.0 / PER_DEGREE, 10.0), 0.0))
-			.collect();
-		assert!(covers[0] < 0.01 && covers[40] > 0.99, "{covers:?}");
-		let steps: Vec<f32> = covers.windows(2).map(|pair| pair[1] - pair[0]).collect();
-		for pair in steps.windows(2) {
-			// Mixing only the nearest squares, the slope would jump by 0.1 at once.
-			assert!((pair[1] - pair[0]).abs() < 0.03, "{steps:?}");
 		}
 	}
 
@@ -861,52 +769,5 @@ mod tests {
 	fn sharing_a_map_out_keeps_every_square_in_its_place() {
 		let squares = every_square(|square| square);
 		assert!(squares.into_iter().eq(0..COLUMNS * ROWS));
-	}
-
-	#[test]
-	fn clouds_gather_in_the_wet_belts_with_gaps_between() {
-		// The mean cover, and the share that is clear, round the globe at one latitude.
-		let round = |latitudes: [f32; 2]| {
-			let covers: Vec<f32> = latitudes
-				.into_iter()
-				.flat_map(|latitude| {
-					(-180..180).map(move |lon| cloud_cover(lon as f32, latitude, 0))
-				})
-				.collect();
-			assert!(covers.iter().all(|cover| (0.0..=1.0).contains(cover)));
-			let clear = covers.iter().filter(|cover| **cover < 0.02).count();
-			let count = covers.len() as f32;
-			(covers.iter().sum::<f32>() / count, clear as f32 / count)
-		};
-		let (stormy, dry) = (round([55.0, -55.0]), round([24.0, -24.0]));
-		assert!(stormy.0 > dry.0, "{stormy:?} {dry:?}");
-		assert!(stormy.1 > 0.1 && dry.1 > 0.4, "{stormy:?} {dry:?}");
-	}
-
-	/// The clouds of `weather`, looked at every few degrees.
-	fn sky(weather: u32) -> Vec<f32> {
-		let row = |lat: i32| {
-			(-180..180)
-				.step_by(3)
-				.map(move |lon| cloud_cover(lon as f32, lat as f32, weather))
-		};
-		(-75..=75).step_by(3).flat_map(row).collect()
-	}
-
-	#[test]
-	fn every_weather_has_its_own_clouds_but_about_as_many() {
-		let skies: Vec<Vec<f32>> = (0..12)
-			.map(|k| sky((crate::lines::unit(k) * 4e9) as u32))
-			.collect();
-		let average = |sky: &[f32]| sky.iter().sum::<f32>() / sky.len() as f32;
-		for (k, sky) in skies.iter().enumerate() {
-			let cover = average(sky);
-			assert!((0.12..0.3).contains(&cover), "{cover}");
-			// No two skies have clouds in the same places.
-			for other in &skies[..k] {
-				let apart: Vec<f32> = sky.iter().zip(other).map(|(a, b)| (a - b).abs()).collect();
-				assert!(average(&apart) > 0.5 * cover, "{}", average(&apart));
-			}
-		}
 	}
 }

@@ -35,7 +35,6 @@ use gpui::{
 	PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px,
 };
 
-use crate::canyon::smoothstep;
 use crate::earth_corona::Corona;
 use crate::earth_eclipse::eclipse_in;
 use crate::earth_globe::{
@@ -63,6 +62,7 @@ use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
 use crate::lines::eased;
 use crate::state::Transport;
+use crate::valleys::smoothstep;
 
 /// How long the turning takes to reach full speed after play is pressed, and to drift to a
 /// halt after a stop. (Pausing freezes it at once.)
@@ -118,8 +118,8 @@ const STAR_TINT: f32 = 0.45;
 /// basins, in small steps so the edges between them stay soft.
 const DEEP_SEA_SHADES: [f32; 4] = [0.10, 0.19, 0.28, 0.38];
 /// How long before they are shown new clouds are asked for (seconds of scene time), so they are
-/// ready in good time.
-const CLOUDS_AHEAD: f32 = 10.0;
+/// ready in good time, even on a slow computer or in a debug build.
+const CLOUDS_AHEAD: f32 = 60.0;
 /// How fast the clouds drift eastwards over the ground (radians a second of scene time): slow
 /// enough to notice only over a whole shot.
 const CLOUD_DRIFT: f32 = 0.0004;
@@ -130,7 +130,7 @@ const FINEST: f32 = 2.0;
 /// How long a stretch of scene time (seconds) the sheets are worked out for. They glide from
 /// its start to its end (see [`crate::earth_sheet`]), and the next stretch follows on. The picture
 /// moves by a pixel or two in that time, less than one of their squares.
-const STRETCH: f32 = 1.0 / 15.0;
+const STRETCH: f32 = 1.0 / 12.0;
 /// The land's smallest squares are this much bigger than the light's, as its map is coarser than
 /// the clouds look. Its sheet has to be exact, though: its soft mottling looks like shadows, and
 /// any jump in it like shadows flickering.
@@ -143,10 +143,11 @@ const ICE_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.004,
 	bright: 0.008,
 };
-/// Bright clouds need as much care as the dark: any less exact and their squares show.
+/// The same as New Earth's: the clouds are so finely torn that being more exact about the bright
+/// ones takes longer than there is, and doesn't show.
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
-	dark: 0.006,
-	bright: 0.006,
+	dark: 0.008,
+	bright: 0.016,
 };
 
 /// How far from the globe's edge (pixels) the ground's grain stays (see [`crate::earth_grain`]).
@@ -557,24 +558,24 @@ impl EarthSheets {
 }
 
 /// The map's outlines, placed on the globe.
-struct GlobeMap {
-	land: Vec<Outline>,
-	water: Vec<Outline>,
-	shelf: Vec<Outline>,
+pub struct GlobeMap {
+	pub land: Vec<Outline>,
+	pub water: Vec<Outline>,
+	pub shelf: Vec<Outline>,
 	/// Dry grassland, near-desert, sand and dunes (see [`DRY`]).
-	dry: [Vec<Outline>; 4],
+	pub dry: [Vec<Outline>; 4],
 	/// Hills, highlands and high mountains (see [`HEIGHTS`]).
-	heights: [Vec<Outline>; 3],
-	ice: Vec<Outline>,
+	pub heights: [Vec<Outline>; 3],
+	pub ice: Vec<Outline>,
 	/// All the snow, then where it lies thick (see [`SNOWS`]).
-	snow: [Vec<Outline>; 2],
+	pub snow: [Vec<Outline>; 2],
 	/// The deep sea, from the ocean floor to its deepest parts (see [`DEEP_SEA_SHADES`]).
 	sea_depths: [Vec<Outline>; 4],
 }
 
 /// The map placed on the globe, worked out the first time it is needed, then kept, so each
 /// frame only has to work out where the camera sees it.
-fn globe_map() -> &'static GlobeMap {
+pub fn globe_map() -> &'static GlobeMap {
 	static MAP: OnceLock<GlobeMap> = OnceLock::new();
 	MAP.get_or_init(|| {
 		let place = |outlines: &[&[i16]]| -> Vec<Outline> {
@@ -975,7 +976,7 @@ fn paint_land_layers(camera: Camera, sun: Vector, colors: EarthColors, window: &
 /// Which way, and how far (pixels), a height's lit edge reaches out towards the sun on screen;
 /// its shadowed edge reaches the other way. `None` with the sun straight behind the camera or in
 /// front of it, where slopes are lit evenly all round.
-fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
+pub fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 	let (x, y) = (dot(sun, camera.right), -dot(sun, camera.up));
 	let sideways = x.hypot(y);
 	if sideways < 0.05 {
@@ -989,7 +990,7 @@ fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 /// Paint `shapes` (from [`layer_shapes`]) as one shape in `color`, moved by `offset` (pixels):
 /// where one outline lies inside another, it cuts a hole, and one inside that fills it again.
 /// Shapes wholly outside the picture are left out, as working out a shape takes a while.
-fn paint_shapes(
+pub fn paint_shapes(
 	shapes: &[Vec<Point<Pixels>>],
 	offset: (f32, f32),
 	color: Hsla,
@@ -1163,7 +1164,7 @@ fn straight_across(from: Point<Pixels>, to: Point<Pixels>, along: Point<Pixels>)
 
 /// A gradient for a shape filling `bounds`: clear at the first of the `ends` and before it, and
 /// `color` at the second and beyond.
-fn fade_between(
+pub fn fade_between(
 	bounds: Bounds<Pixels>,
 	(clear, full): (Point<Pixels>, Point<Pixels>),
 	color: Hsla,
@@ -1237,7 +1238,7 @@ fn rim_angles(look: impl Fn(f32) -> [f32; 3]) -> Vec<f32> {
 
 /// The place on the round globe seen at `(x, y)` on screen, or `None` if that is past the
 /// globe's edge or within about `margin` pixels of it.
-fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector> {
+pub fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector> {
 	let direction = normalised(camera.ray(x, y));
 	let from = camera.round_at;
 	let nearest = -dot(from, direction);

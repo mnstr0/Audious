@@ -10,9 +10,10 @@ mod about_dialog;
 mod actions;
 mod blur_scope;
 mod bridge;
-mod canyon;
-mod canyon_scenes;
-mod classic_canyon;
+mod canyons;
+mod canyons_land;
+mod canyons_shots;
+mod canyons_view;
 mod clock;
 mod color_picker;
 mod cover;
@@ -54,6 +55,11 @@ mod media_controls;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod native_menus;
+mod new_earth;
+mod new_earth_light;
+mod new_earth_shots;
+mod new_earth_weather;
+mod new_lines;
 // Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS,
 // toasts on Windows.
 mod notifications;
@@ -69,6 +75,7 @@ mod script_fonts;
 mod settings_dialog;
 mod silk;
 mod sound_server;
+mod spectrogram;
 mod spectrum;
 mod state;
 mod state_update;
@@ -76,6 +83,8 @@ mod system_font;
 mod theme;
 mod track_popup;
 mod ui;
+mod valleys;
+mod valleys_scenes;
 mod visualizer;
 mod workspace;
 

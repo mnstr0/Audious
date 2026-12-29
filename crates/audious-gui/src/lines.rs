@@ -53,10 +53,10 @@
 use std::f32::consts::TAU;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::canyon::smoothstep;
 use crate::lava_lamp::mix;
 use crate::silk::{Cloth, LINES_CLOTH, RIBBON_CLOTHS, Strings, paint_cloth, unit_long};
 use crate::state::Transport;
+use crate::valleys::smoothstep;
 
 use gpui::{
 	Bounds, BoxShadow, ContentMask, Corners, Hsla, Pixels, Window, fill, hsla, linear_color_stop,
@@ -178,7 +178,7 @@ const WIND_RATE: f32 = 0.09;
 /// per second) that air resistance lets them reach, and `FRICTION` (per second) is how
 /// quickly the air brings them to it.
 const FALL_SPEED: f32 = 0.02;
-const FRICTION: f32 = 1.0;
+pub const FRICTION: f32 = 1.0;
 /// Particles are thrown out at birth, mostly upwards, at up to this speed (share of the
 /// half-height per second), then the air slows them.
 const THROW: f32 = 0.12;
@@ -409,7 +409,7 @@ fn sun_times(day: f32) -> (f32, f32) {
 
 /// How much like sunrise or sunset it is at `daylight` (see [`daylight`]): 0 at night and by
 /// day, 1 halfway through dawn or dusk.
-fn twilight(daylight: f32) -> f32 {
+pub fn twilight(daylight: f32) -> f32 {
 	1.0 - (2.0 * daylight.clamp(0.0, 1.0) - 1.0).abs()
 }
 
@@ -459,9 +459,22 @@ pub struct LinesScene {
 	energy: f32,
 	/// The strings that carry the music along the cloths.
 	strings: Strings,
+	/// Like `time`, but loud music doesn't speed it up. An `f64`, because New Lines' glitter needs
+	/// the tiny steps between frames to stay exact after hours of playing.
+	clock: f64,
 }
 
 impl LinesScene {
+	/// The strings that carry the music along the cloths.
+	pub fn strings(&self) -> &Strings {
+		&self.strings
+	}
+
+	/// How many seconds the scene has been moving for, however loud the music was.
+	pub fn clock(&self) -> f64 {
+		self.clock
+	}
+
 	/// Move the scene on by `elapsed` real time, with the music at `level` (0 to 1, see
 	/// [`level`]) and each frequency band at `band_db` (decibels, bass first). Playing eases up to full speed and follows the level; stopping eases down to
 	/// a halt and lets the energy fade; pausing freezes everything at once. Returns whether the
@@ -488,6 +501,7 @@ impl LinesScene {
 		}
 		let speedup = 1.0 + MAX_SPEEDUP * self.energy;
 		self.time += elapsed.as_secs_f32() * self.speed * speedup;
+		self.clock += elapsed.as_secs_f64() * f64::from(self.speed);
 		// The strings swing in real time: a beat's wave runs as fast in quiet music as in loud.
 		self.strings.swing(elapsed.as_secs_f32());
 		transport == Transport::Playing
@@ -803,7 +817,7 @@ fn speck(i: usize, cloths: &[Cloth], view: &View) -> Option<Speck> {
 
 /// How out of focus something at `depth` is, from 0 (at [`FOCUS_DEPTH`], sharp) to 1 (fully
 /// soft): further from the focus is blurrier, more quickly on the camera's side.
-fn defocus(depth: f32) -> f32 {
+pub fn defocus(depth: f32) -> f32 {
 	let off = if depth < FOCUS_DEPTH {
 		(FOCUS_DEPTH - depth) / FOCUS_RANGE_NEAR
 	} else {
@@ -827,7 +841,7 @@ fn particle_life(i: usize) -> f32 {
 
 /// How visible a particle is at `phase` of its life (0 born, 1 gone): it appears quickly, shines
 /// for most of its life, and fades away.
-fn life_envelope(phase: f32) -> f32 {
+pub fn life_envelope(phase: f32) -> f32 {
 	smoothstep(0.0, APPEAR, phase) * (1.0 - smoothstep(1.0 - FADE_AWAY, 1.0, phase))
 }
 
@@ -923,7 +937,7 @@ fn carried(born: f32, now: f32) -> f32 {
 /// way), from four random numbers. Air bumps dust about at random, so it strays further the longer
 /// it has been going, in long slow swings with small quick ones on top. Adding up a few swings,
 /// each smaller the faster it is, comes close to that, and always starts from nothing.
-fn wandered(age: f32, random: impl Fn(u32) -> f32) -> f32 {
+pub fn wandered(age: f32, random: impl Fn(u32) -> f32) -> f32 {
 	let (mut total, mut furthest) = (0.0, 0.0);
 	for (i, rate) in (0..).zip(WANDER_RATES) {
 		let turn = TAU * random(i);
@@ -937,7 +951,7 @@ fn wandered(age: f32, random: impl Fn(u32) -> f32) -> f32 {
 
 /// How far something thrown at one unit per second has travelled after `age` seconds, as the
 /// air slows it: it starts at full speed and coasts to a stop at `1 / FRICTION`.
-fn coasted(age: f32) -> f32 {
+pub fn coasted(age: f32) -> f32 {
 	(1.0 - (-FRICTION * age).exp()) / FRICTION
 }
 
@@ -959,7 +973,7 @@ fn glint(i: usize, time: f32) -> f32 {
 /// hue): like a soap bubble or a beetle's shell, the color changes as the flake turns. It
 /// goes round [`IRIDESCENT_TURNS`] times a turn, starting from its own place, so flakes
 /// flash in different colors, and the same flake in a new color each time.
-fn shimmer(i: usize, time: f32) -> f32 {
+pub fn shimmer(i: usize, time: f32) -> f32 {
 	let turns = flake_angle(i, time) / TAU * IRIDESCENT_TURNS;
 	(turns + unit(0x0300_0000 ^ i as u32)).rem_euclid(1.0)
 }
@@ -967,7 +981,7 @@ fn shimmer(i: usize, time: f32) -> f32 {
 /// The angle particle `i`'s flake has turned to at scene `time` (radians): each turns at its own
 /// speed from its own starting angle, now a little faster and now slower. A real flake tumbles
 /// about an axis that itself wanders, so its flashes don't come like a lighthouse's.
-fn flake_angle(i: usize, time: f32) -> f32 {
+pub fn flake_angle(i: usize, time: f32) -> f32 {
 	let spin = GLINT_SPIN_MIN + unit(0x2000_0000 ^ i as u32) * (GLINT_SPIN_MAX - GLINT_SPIN_MIN);
 	let start = TAU * unit(0x1000_0000 ^ i as u32);
 	let tumble = TUMBLE * (TUMBLE_RATE * spin * time + 2.0 * start).sin();
@@ -1036,7 +1050,7 @@ fn paint_speck(speck: Speck, sparkle: f32, colors: LinesColors, window: &mut Win
 }
 
 /// The square around a circle `diameter` pixels wide centred on `(x, y)`.
-fn circle(x: f32, y: f32, diameter: f32) -> Bounds<Pixels> {
+pub fn circle(x: f32, y: f32, diameter: f32) -> Bounds<Pixels> {
 	let radius = diameter / 2.0;
 	Bounds::new(
 		point(px(x - radius), px(y - radius)),

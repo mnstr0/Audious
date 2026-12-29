@@ -32,6 +32,9 @@ pub struct Settings {
 	/// Whether the retro style draws the small covers in track popups in the interface's colors
 	/// rather than their own.
 	pub retro_popup_tint: bool,
+	/// Whether the retro style draws the cover in the now-playing panel in the interface's
+	/// colors rather than its own.
+	pub retro_now_playing_tint: bool,
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.
 	pub output_device: Option<String>,
@@ -135,6 +138,8 @@ pub struct Settings {
 	pub lines: LinesOptions,
 	/// Options for the Ribbons visualizers (Ribbons, Theme Ribbons, Dynamic Ribbons).
 	pub ribbons: LinesOptions,
+	/// Options for the New Lines visualizer.
+	pub new_lines: LinesOptions,
 	/// Full-screen visualizer: keep the now-playing card (cover, title, artist, album) on
 	/// screen instead of letting it fade away after a few seconds. Off by default.
 	pub keep_full_screen_info: bool,
@@ -348,6 +353,14 @@ pub enum VisualizerPreset {
 	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
 	/// Spectrum colors.
 	DynamicSpectrum,
+	/// The music's recent past as a scrolling picture: each moment is a thin column, bass at the
+	/// bottom, that glows from violet to pale yellow where it was loud. On black.
+	Spectrogram,
+	/// Spectrogram in the theme's colors: its accent color on its band color.
+	ThemeSpectrogram,
+	/// Spectrogram colored from the playing track's album art, like Dynamic Spectrum. Tracks
+	/// without art use the Theme Spectrogram colors.
+	DynamicSpectrogram,
 	/// A broad silk of fine, glowing threads sweeping through 3D space, each part of it plucked by
 	/// its own part of the music, over a sky in its own colors, which change with the month and
 	/// the time of day. Inspired by the PS3's menu wave, drawn from scratch.
@@ -367,21 +380,33 @@ pub enum VisualizerPreset {
 	ThemeRibbons,
 	/// Ribbons in the Dynamic Lines colors, from the playing track's album art.
 	DynamicRibbons,
+	/// One sheer, finely striped veil turning in the air and shedding fine glitter, over a sky in the
+	/// color of the month. Inspired by the PS3's menu background and music player, drawn from
+	/// scratch. Only in its own colors.
+	#[serde(alias = "new-ribbons")]
+	NewLines,
 	/// A flight through canyons and valleys built from the music, past a glowing line that
-	/// follows it. The land rolls by in scenes, each with its own colors. Inspired by the PS3's
-	/// Canyon visualizer, drawn from scratch.
-	Canyon,
-	/// Canyon in colors from the theme: its band color for the sky and the low
+	/// follows it. The land rolls by in scenes, each with its own colors. Inspired by
+	/// the PS3's Canyon visualizer, drawn from scratch.
+	/// Its first name was Canyon, and Classic Canyon was an older version of it, so settings
+	/// saved under those names load as this.
+	#[serde(alias = "canyon", alias = "classic-canyon")]
+	Valleys,
+	/// Valleys in colors from the theme: its band color for the sky and the low
 	/// ground, its accent color for the peaks and the light.
-	ThemeCanyon,
-	/// Canyon colored from the playing track's album art: the sky and low ground take the
+	#[serde(alias = "theme-canyon")]
+	ThemeValleys,
+	/// Valleys colored from the playing track's album art: the sky and low ground take the
 	/// cover's most common color, the line of light its boldest color, and the peaks and the
 	/// horizon a third color from the cover where it has one. Tracks without art use the
-	/// Theme Canyon colors.
-	DynamicCanyon,
-	/// The app's first Canyon: one winding canyon of sunlit rock at dusk, whose floor is shaped by
-	/// the music as it appears at the far end. Only in its own colors.
-	ClassicCanyon,
+	/// Theme Valleys colors.
+	#[serde(alias = "dynamic-canyon")]
+	DynamicValleys,
+	/// A rippling sheet of canyons filmed from every side, whose colors change with the angle it is
+	/// seen from, under a wide band of light. Inspired by the PS3's Canyon visualizer, drawn from
+	/// scratch. Only in its own colors.
+	#[serde(alias = "new-canyons")]
+	Canyons,
 	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
@@ -392,11 +417,15 @@ pub enum VisualizerPreset {
 	/// Earth colored from the playing track's album art, like Dynamic Lines. Tracks without
 	/// art use the Theme Earth colors.
 	DynamicEarth,
+	/// The Earth under great storms, in short directed shots with glare and sun rays. Closer to the
+	/// PS3's Earth visualizer than Earth is, drawn from scratch, and it ignores the music as well.
+	/// Only in its own colors.
+	NewEarth,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 21] = [
+	pub const ALL: [VisualizerPreset; 26] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -405,20 +434,40 @@ impl VisualizerPreset {
 		VisualizerPreset::Spectrum,
 		VisualizerPreset::ThemeSpectrum,
 		VisualizerPreset::DynamicSpectrum,
+		VisualizerPreset::Spectrogram,
+		VisualizerPreset::ThemeSpectrogram,
+		VisualizerPreset::DynamicSpectrogram,
 		VisualizerPreset::Lines,
 		VisualizerPreset::ThemeLines,
 		VisualizerPreset::DynamicLines,
 		VisualizerPreset::Ribbons,
 		VisualizerPreset::ThemeRibbons,
 		VisualizerPreset::DynamicRibbons,
-		VisualizerPreset::Canyon,
-		VisualizerPreset::ThemeCanyon,
-		VisualizerPreset::DynamicCanyon,
-		VisualizerPreset::ClassicCanyon,
+		VisualizerPreset::NewLines,
+		VisualizerPreset::Valleys,
+		VisualizerPreset::ThemeValleys,
+		VisualizerPreset::DynamicValleys,
+		VisualizerPreset::Canyons,
 		VisualizerPreset::Earth,
 		VisualizerPreset::ThemeEarth,
 		VisualizerPreset::DynamicEarth,
+		VisualizerPreset::NewEarth,
 	];
+
+	/// True for the presets colored from the playing track's album art.
+	pub fn is_dynamic(self) -> bool {
+		matches!(
+			self,
+			VisualizerPreset::DynamicBlurScope
+				| VisualizerPreset::DynamicLavaLamp
+				| VisualizerPreset::DynamicSpectrum
+				| VisualizerPreset::DynamicSpectrogram
+				| VisualizerPreset::DynamicLines
+				| VisualizerPreset::DynamicRibbons
+				| VisualizerPreset::DynamicValleys
+				| VisualizerPreset::DynamicEarth
+		)
+	}
 
 	/// The name shown in the picker.
 	pub fn label(self) -> &'static str {
@@ -431,19 +480,24 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Spectrum",
 			VisualizerPreset::ThemeSpectrum => "Theme Spectrum",
 			VisualizerPreset::DynamicSpectrum => "Dynamic Spectrum",
+			VisualizerPreset::Spectrogram => "Spectrogram",
+			VisualizerPreset::ThemeSpectrogram => "Theme Spectrogram",
+			VisualizerPreset::DynamicSpectrogram => "Dynamic Spectrogram",
 			VisualizerPreset::Lines => "Lines",
 			VisualizerPreset::ThemeLines => "Theme Lines",
 			VisualizerPreset::DynamicLines => "Dynamic Lines",
 			VisualizerPreset::Ribbons => "Ribbons",
 			VisualizerPreset::ThemeRibbons => "Theme Ribbons",
 			VisualizerPreset::DynamicRibbons => "Dynamic Ribbons",
-			VisualizerPreset::Canyon => "Canyon",
-			VisualizerPreset::ThemeCanyon => "Theme Canyon",
-			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
-			VisualizerPreset::ClassicCanyon => "Classic Canyon",
+			VisualizerPreset::NewLines => "New Lines",
+			VisualizerPreset::Valleys => "Valleys",
+			VisualizerPreset::ThemeValleys => "Theme Valleys",
+			VisualizerPreset::DynamicValleys => "Dynamic Valleys",
+			VisualizerPreset::Canyons => "Canyons",
 			VisualizerPreset::Earth => "Earth",
 			VisualizerPreset::ThemeEarth => "Theme Earth",
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
+			VisualizerPreset::NewEarth => "New Earth",
 		}
 	}
 
@@ -459,19 +513,24 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Classic green-to-red bars with falling caps.",
 			VisualizerPreset::ThemeSpectrum => "Spectrum in the theme's colors.",
 			VisualizerPreset::DynamicSpectrum => "Spectrum in colors from the release art.",
+			VisualizerPreset::Spectrogram => "The last few seconds of sound as a heat map.",
+			VisualizerPreset::ThemeSpectrogram => "Spectrogram in the theme's colors.",
+			VisualizerPreset::DynamicSpectrogram => "Spectrogram in colors from the release art.",
 			VisualizerPreset::Lines => "A silk of glowing threads, plucked by the music.",
 			VisualizerPreset::ThemeLines => "Lines in the theme's colors.",
 			VisualizerPreset::DynamicLines => "Lines in colors from the release art.",
 			VisualizerPreset::Ribbons => "Three silk ribbons: bass, middle and treble.",
 			VisualizerPreset::ThemeRibbons => "Ribbons in the theme's colors.",
 			VisualizerPreset::DynamicRibbons => "Ribbons in colors from the release art.",
-			VisualizerPreset::Canyon => "A flight down a canyon shaped by the music.",
-			VisualizerPreset::ThemeCanyon => "Canyon in the theme's colors.",
-			VisualizerPreset::DynamicCanyon => "Canyon in colors from the release art.",
-			VisualizerPreset::ClassicCanyon => "The original canyon, sunlit at dusk.",
+			VisualizerPreset::NewLines => "A sheer veil of light, shedding fine glitter.",
+			VisualizerPreset::Valleys => "A flight through valleys shaped by the music.",
+			VisualizerPreset::ThemeValleys => "Valleys in the theme's colors.",
+			VisualizerPreset::DynamicValleys => "Valleys in colors from the release art.",
+			VisualizerPreset::Canyons => "Rippling canyons that shimmer as you fly past.",
 			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
+			VisualizerPreset::NewEarth => "Storms, sunrises and glare, filmed from orbit.",
 		}
 	}
 }
@@ -523,7 +582,7 @@ impl Settings {
 	}
 }
 
-/// Options for the Lines and Ribbons visualizers, set in Settings → Customization.
+/// Options for the Lines, Ribbons and New Lines visualizers, set in Settings → Customization.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LinesOptions {
@@ -700,6 +759,7 @@ impl Default for Settings {
 			retro_ink: None,
 			retro_cover_tint: true,
 			retro_popup_tint: true,
+			retro_now_playing_tint: false,
 			volume: 1.0,
 			output_device: None,
 			exclusive_card: None,
@@ -746,6 +806,7 @@ impl Default for Settings {
 			cover_colors: BTreeMap::new(),
 			lines: LinesOptions::default(),
 			ribbons: LinesOptions::default(),
+			new_lines: LinesOptions::default(),
 			keep_full_screen_info: false,
 			full_screen_info_corner: ScreenCorner::default(),
 			now_playing_strip_height: None,
@@ -1057,9 +1118,11 @@ mod tests {
 		};
 		assert_eq!(Settings::default().lines, on);
 		assert_eq!(Settings::default().ribbons, on);
+		assert_eq!(Settings::default().new_lines, on);
 		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
 		assert_eq!(older.lines, on);
 		assert_eq!(older.ribbons, on);
+		assert_eq!(older.new_lines, on);
 		let partial: Settings = serde_json::from_str(r#"{"ribbons": {"glitter": false}}"#).unwrap();
 		assert!(!partial.ribbons.glitter);
 		assert!(partial.ribbons.music_pulse);
@@ -1263,6 +1326,14 @@ mod tests {
 	}
 
 	#[test]
+	fn the_dynamic_presets_are_the_ones_named_dynamic() {
+		for preset in VisualizerPreset::ALL {
+			let named_dynamic = preset.label().starts_with("Dynamic ");
+			assert_eq!(preset.is_dynamic(), named_dynamic, "{}", preset.label());
+		}
+	}
+
+	#[test]
 	fn dynamic_blur_scope_is_saved_by_its_kebab_case_name() {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("settings.json");
@@ -1277,6 +1348,13 @@ mod tests {
 			"saved as {saved}"
 		);
 		assert_eq!(Settings::load(&path), s);
+	}
+
+	#[test]
+	fn a_saved_new_ribbons_from_before_the_rename_loads_as_new_lines() {
+		let settings: Settings = serde_json::from_str(r#"{"visualizer_preset": "new-ribbons"}"#)
+			.expect("the old name should still load");
+		assert_eq!(settings.visualizer_preset, VisualizerPreset::NewLines);
 	}
 
 	#[test]
@@ -1342,6 +1420,16 @@ mod tests {
 		let off: Settings = serde_json::from_str(r#"{"retro_cover_tint": false}"#).unwrap();
 		assert!(!off.retro_cover_tint);
 		assert!(off.retro_popup_tint, "the two are separate");
+	}
+
+	#[test]
+	fn the_now_playing_cover_keeps_its_own_colors_by_default_and_in_older_files() {
+		let older: Settings = serde_json::from_str(r#"{"retro_popup_tint": true}"#).unwrap();
+		for settings in [Settings::default(), older] {
+			assert!(!settings.retro_now_playing_tint);
+		}
+		let on: Settings = serde_json::from_str(r#"{"retro_now_playing_tint": true}"#).unwrap();
+		assert!(on.retro_now_playing_tint);
 	}
 
 	#[test]
@@ -1636,6 +1724,7 @@ mod tests {
 			(VisualizerPreset::Ribbons, r#""ribbons""#),
 			(VisualizerPreset::ThemeRibbons, r#""theme-ribbons""#),
 			(VisualizerPreset::DynamicRibbons, r#""dynamic-ribbons""#),
+			(VisualizerPreset::NewLines, r#""new-lines""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1647,12 +1736,12 @@ mod tests {
 	}
 
 	#[test]
-	fn canyon_presets_are_saved_under_their_names() {
+	fn valleys_and_canyons_presets_are_saved_under_their_names() {
 		let cases = [
-			(VisualizerPreset::Canyon, r#""canyon""#),
-			(VisualizerPreset::ThemeCanyon, r#""theme-canyon""#),
-			(VisualizerPreset::DynamicCanyon, r#""dynamic-canyon""#),
-			(VisualizerPreset::ClassicCanyon, r#""classic-canyon""#),
+			(VisualizerPreset::Valleys, r#""valleys""#),
+			(VisualizerPreset::ThemeValleys, r#""theme-valleys""#),
+			(VisualizerPreset::DynamicValleys, r#""dynamic-valleys""#),
+			(VisualizerPreset::Canyons, r#""canyons""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1660,6 +1749,21 @@ mod tests {
 			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 			assert_eq!(loaded, preset);
 			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
+	}
+
+	#[test]
+	fn the_old_canyon_names_load_as_valleys_and_canyons() {
+		let cases = [
+			(r#""canyon""#, VisualizerPreset::Valleys),
+			(r#""theme-canyon""#, VisualizerPreset::ThemeValleys),
+			(r#""dynamic-canyon""#, VisualizerPreset::DynamicValleys),
+			(r#""classic-canyon""#, VisualizerPreset::Valleys),
+			(r#""new-canyons""#, VisualizerPreset::Canyons),
+		];
+		for (old_name, preset) in cases {
+			let loaded: VisualizerPreset = serde_json::from_str(old_name).unwrap();
+			assert_eq!(loaded, preset, "{old_name}");
 		}
 	}
 
@@ -1669,6 +1773,26 @@ mod tests {
 			(VisualizerPreset::Earth, r#""earth""#),
 			(VisualizerPreset::ThemeEarth, r#""theme-earth""#),
 			(VisualizerPreset::DynamicEarth, r#""dynamic-earth""#),
+			(VisualizerPreset::NewEarth, r#""new-earth""#),
+		];
+		for (preset, name) in cases {
+			let saved = serde_json::to_string(&preset).unwrap();
+			assert_eq!(saved, name);
+			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+			assert_eq!(loaded, preset);
+			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
+	}
+
+	#[test]
+	fn spectrogram_presets_are_saved_under_their_names() {
+		let cases = [
+			(VisualizerPreset::Spectrogram, r#""spectrogram""#),
+			(VisualizerPreset::ThemeSpectrogram, r#""theme-spectrogram""#),
+			(
+				VisualizerPreset::DynamicSpectrogram,
+				r#""dynamic-spectrogram""#,
+			),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();

@@ -29,9 +29,9 @@
 use std::f32::consts::PI;
 use std::time::Duration;
 
-use crate::canyon::{lerp, smoothstep};
 use crate::lava_lamp::mix;
 use crate::lines::{LinesColors, View};
+use crate::valleys::{lerp, smoothstep};
 
 use gpui::{
 	Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, linear_color_stop, linear_gradient,
@@ -106,7 +106,7 @@ const GLOW_FADE: [(f32, f32); 5] = [
 const GLOW_STRIP: f32 = 8.0;
 
 /// A point or direction in the 3D world: right, up, and away from the camera.
-type Point3 = [f32; 3];
+pub type Point3 = [f32; 3];
 
 /// The fixed shape of one cloth. Heights are shares of half the band's height; other distances
 /// are world units.
@@ -299,7 +299,7 @@ impl Strings {
 
 	/// How far the music has moved the strings at `along` (0 to 1) in the part of the music
 	/// `band` (0 the lowest bass, 1 the highest treble), smoothly in between bands and points.
-	fn at(&self, band: f32, along: f32) -> f32 {
+	pub fn at(&self, band: f32, along: f32) -> f32 {
 		let points = near(along, POINTS);
 		near(band, SILK_BANDS)
 			.iter()
@@ -477,11 +477,14 @@ fn shine(facing: Point3, to_camera: Point3) -> (f32, f32) {
 	(edge_on, shine)
 }
 
-fn minus(a: Point3, b: Point3) -> Point3 {
+/// The step from `b` to `a`.
+pub fn minus(a: Point3, b: Point3) -> Point3 {
 	std::array::from_fn(|i| a[i] - b[i])
 }
 
-fn dot(a: Point3, b: Point3) -> f32 {
+/// How far `a` points the same way as `b` (their dot product): for directions one unit long, 1 is
+/// the same way, 0 square to each other and -1 opposite.
+pub fn dot(a: Point3, b: Point3) -> f32 {
 	a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -492,7 +495,7 @@ pub fn unit_long(a: Point3) -> Point3 {
 }
 
 /// The direction square to both `a` and `b` (their cross product), one unit long.
-fn facing(a: Point3, b: Point3) -> Point3 {
+pub fn facing(a: Point3, b: Point3) -> Point3 {
 	unit_long([
 		a[1] * b[2] - a[2] * b[1],
 		a[2] * b[0] - a[0] * b[2],
@@ -557,13 +560,14 @@ pub fn paint_cloth(
 	}
 }
 
-fn spot(x: f32, y: f32) -> Point<Pixels> {
+/// A place on screen, from pixels.
+pub fn spot(x: f32, y: f32) -> Point<Pixels> {
 	point(px(x), px(y))
 }
 
-/// Fill the area between `upper` and `lower` (both from left to right), fading from the first
-/// color of `ends` at its left to the second at its right.
-fn paint_strip(
+/// Fill the area between `upper` and `lower` (both from left to right, with an odd number of
+/// points), fading from the first color of `ends` at its left to the second at its right.
+pub fn paint_strip(
 	upper: Vec<Point<Pixels>>,
 	mut lower: Vec<Point<Pixels>>,
 	ends: (Hsla, Hsla),

@@ -5,7 +5,12 @@
 //! [`super::assets::Assets`]. GPUI draws SVGs on the GPU and tints them with the text color,
 //! so an icon picks up whatever color the text around it has.
 
-use gpui::{AbsoluteLength, App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Window, svg};
+use std::time::Duration;
+
+use gpui::{
+	AbsoluteLength, App, Easing, Hsla, IntoElement, ParentElement, RenderOnce, SharedString,
+	Styled, TimedTransformation, Transformation, Window, div, svg,
+};
 
 use super::{ActiveTheme, rems_from_px};
 
@@ -117,6 +122,12 @@ impl RenderOnce for IconName {
 	}
 }
 
+/// How long one pulse of an icon takes, from its normal color to the other one and back.
+const PULSE_PERIOD: Duration = Duration::from_millis(3200);
+/// How many times a second a pulse moves on. Each step makes the graphics card draw the window
+/// again, so it is kept low; the slow [`PULSE_PERIOD`] keeps each step's color change small.
+const PULSE_STEPS_PER_SECOND: f32 = 10.0;
+
 /// An icon with an optional fixed size and color.
 ///
 /// ```ignore
@@ -127,6 +138,7 @@ pub struct Icon {
 	name: IconName,
 	size: Option<AbsoluteLength>,
 	color: Option<Hsla>,
+	pulse_to: Option<Hsla>,
 }
 
 impl Icon {
@@ -136,6 +148,7 @@ impl Icon {
 			name,
 			size: None,
 			color: None,
+			pulse_to: None,
 		}
 	}
 
@@ -155,6 +168,12 @@ impl Icon {
 		self.color = Some(color.into());
 		self
 	}
+
+	/// Keep fading the icon from its own color to `color` and back.
+	pub fn pulse_to(mut self, color: impl Into<Hsla>) -> Self {
+		self.pulse_to = Some(color.into());
+		self
+	}
 }
 
 impl RenderOnce for Icon {
@@ -169,11 +188,38 @@ impl RenderOnce for Icon {
 			.size
 			.unwrap_or(text.font_size)
 			.to_pixels(window.rem_size());
-		svg()
-			.path(path)
+		let icon = |color: Hsla| {
+			svg()
+				.path(path.clone())
+				.flex_shrink_0()
+				.size(size)
+				.text_color(color)
+		};
+		let steady = icon(self.color.unwrap_or(text.color));
+		let Some(pulse_color) = self.pulse_to else {
+			return steady.into_any_element();
+		};
+		// A pulse is a second copy of the icon on top, in the other color, fading in and out.
+		// GPUI fades it in the picture it has already drawn, without asking any view to draw
+		// itself again, so a pulse doesn't rebuild the list around it.
+		let fading = icon(pulse_color)
+			.absolute()
+			.top_0()
+			.left_0()
+			.with_timed_transformation(
+				TimedTransformation::new(PULSE_PERIOD)
+					.from(Transformation::alpha(0.0))
+					.to(Transformation::alpha(1.0))
+					.with_easing(Easing::EaseInOut)
+					.alternate()
+					.with_max_fps(PULSE_STEPS_PER_SECOND),
+			);
+		div()
+			.relative()
 			.flex_shrink_0()
-			.size(size)
-			.text_color(self.color.unwrap_or(text.color))
+			.child(steady)
+			.child(fading)
+			.into_any_element()
 	}
 }
 

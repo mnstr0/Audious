@@ -14,11 +14,13 @@
 //! Many cards report odd decibel ranges (one here says 0 to +16 dB), so the control's highest
 //! level counts as 100% and the slider counts down from there in decibels.
 
+use std::path::Path;
+
 use alsa::Round;
 use alsa::mixer::{MilliBel, Mixer, Selem, SelemChannelId, SelemId};
 
 /// Control names to try first, most likely first. `PCM` is what USB audio devices call their
-/// volume; `Master` is the main control on motherboard sound chips.
+/// volume; `Master` is the main control on motherboard sound chips (see [`choose_control`]).
 const PREFERRED_CONTROLS: [&str; 5] = ["PCM", "Master", "Speaker", "Headphone", "Front"];
 
 /// A control whose range is narrower than this (in dB) is treated as having no usable volume.
@@ -49,7 +51,7 @@ impl HardwareVolume {
 		let mixer = Mixer::new(&format!("hw:{card_index}"), false)
 			.map_err(|e| log::info!("card {card_index}: no mixer ({e}); volume stays in software"))
 			.ok()?;
-		let Some(id) = pick_control(&mixer) else {
+		let Some(id) = pick_control(&mixer, is_usb_card(card_index)) else {
 			log::info!("card {card_index}: no volume control; volume stays in software");
 			return None;
 		};
@@ -157,13 +159,18 @@ impl Drop for HardwareVolume {
 /// showing in the UI; [`HardwareVolume::open`] does the real work on the engine thread.
 pub fn control_name(card_index: u32) -> Option<String> {
 	let mixer = Mixer::new(&format!("hw:{card_index}"), false).ok()?;
-	let id = pick_control(&mixer)?;
+	let id = pick_control(&mixer, is_usb_card(card_index))?;
 	id.get_name().ok().map(str::to_string)
+}
+
+/// Whether card `card_index` is a USB device. Only the USB sound driver adds a `usbid` file.
+fn is_usb_card(card_index: u32) -> bool {
+	Path::new(&format!("/proc/asound/card{card_index}/usbid")).exists()
 }
 
 /// The playback volume control to use: a preferred name if there is one, otherwise the first
 /// control with a playback volume. Only controls with a usable decibel range count.
-fn pick_control(mixer: &Mixer) -> Option<SelemId> {
+fn pick_control(mixer: &Mixer, is_usb: bool) -> Option<SelemId> {
 	let usable: Vec<(String, SelemId)> = mixer
 		.iter()
 		.filter_map(Selem::new)
@@ -179,17 +186,23 @@ fn pick_control(mixer: &Mixer) -> Option<SelemId> {
 		})
 		.collect();
 	let names: Vec<&str> = usable.iter().map(|(name, _)| name.as_str()).collect();
-	let index = choose_control(&names)?;
+	let index = choose_control(&names, is_usb)?;
 	usable.into_iter().nth(index).map(|(_, id)| id)
 }
 
 /// Which of the controls `names` to use: the first of [`PREFERRED_CONTROLS`] present,
 /// otherwise the first one. `None` if there are none.
-fn choose_control(names: &[&str]) -> Option<usize> {
+///
+/// `PCM` counts only on USB cards. On a card inside the computer it is usually a control that
+/// ALSA adds for its own software volume, which exclusive mode bypasses, so moving it would
+/// change nothing.
+fn choose_control(names: &[&str], is_usb: bool) -> Option<usize> {
+	let counts = |name: &str| is_usb || name != "PCM";
 	PREFERRED_CONTROLS
 		.iter()
+		.filter(|preferred| counts(preferred))
 		.find_map(|preferred| names.iter().position(|name| name == preferred))
-		.or(if names.is_empty() { None } else { Some(0) })
+		.or_else(|| names.iter().position(|name| counts(name)))
 }
 
 /// The channels a control has for playback (one for a mono control).
@@ -352,9 +365,19 @@ mod tests {
 
 	#[test]
 	fn preferred_control_names_win_otherwise_the_first() {
-		assert_eq!(choose_control(&["Headphone", "Master", "PCM"]), Some(2));
-		assert_eq!(choose_control(&["Headphone", "Master"]), Some(1));
-		assert_eq!(choose_control(&["Kanto ORA4", "Line"]), Some(0));
-		assert_eq!(choose_control(&[]), None);
+		let choose = |names: &[&str]| choose_control(names, true);
+		assert_eq!(choose(&["Headphone", "Master", "PCM"]), Some(2));
+		assert_eq!(choose(&["Headphone", "Master"]), Some(1));
+		assert_eq!(choose(&["Kanto ORA4", "Line"]), Some(0));
+		assert_eq!(choose(&[]), None);
+	}
+
+	#[test]
+	fn pcm_is_ignored_on_cards_that_are_not_usb() {
+		let choose = |names: &[&str]| choose_control(names, false);
+		// As on a motherboard's ALC897, where `PCM` is ALSA's own software volume.
+		assert_eq!(choose(&["PCM", "Front", "Master"]), Some(2));
+		assert_eq!(choose(&["PCM", "Line"]), Some(1));
+		assert_eq!(choose(&["PCM"]), None, "software volume");
 	}
 }

@@ -22,6 +22,8 @@ pub(crate) const CODEC_ID_SHORTEN: AudioCodecId = AudioCodecId::new(FourCc::new(
 pub(crate) const CODEC_ID_WAVPACK_LOSSY: AudioCodecId = AudioCodecId::new(FourCc::new(*b"wvhy"));
 /// CRI ADX.
 pub(crate) const CODEC_ID_ADX: AudioCodecId = AudioCodecId::new(FourCc::new(*b"adx "));
+/// DSD, by now converted to PCM.
+pub(crate) const CODEC_ID_DSD: AudioCodecId = AudioCodecId::new(FourCc::new(*b"dsd "));
 
 const fn codec(
 	id: AudioCodecId,
@@ -45,6 +47,7 @@ const CODECS: &[SupportedAudioCodec] = &[
 	codec(CODEC_ID_TTA, "tta", "True Audio"),
 	codec(CODEC_ID_SHORTEN, "shorten", "Shorten"),
 	codec(CODEC_ID_ADX, "adx", "CRI ADX"),
+	codec(CODEC_ID_DSD, "dsd", "DSD (converted to PCM)"),
 ];
 
 /// Hands on samples that are ready to play: interleaved little-endian `f32`.

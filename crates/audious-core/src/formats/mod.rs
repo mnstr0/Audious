@@ -1,8 +1,8 @@
 //! File formats symphonia can't read, read by our own code: WavPack, Monkey's Audio, True Audio,
-//! Shorten, Sun/NeXT AU and CRI ADX.
+//! Shorten, Sun/NeXT AU, CRI ADX and DSF.
 //!
-//! Which formats to add came from the list Audacious plays; no code of its plugins (or of the
-//! libraries they use) is copied here.
+//! Which formats to add came from the list Audacious plays, and DSF from foobar2000; no code of
+//! theirs (or of the libraries they use) is copied here.
 //!
 //! Each format is a [`Source`]: it finds its way around the file and hands out blocks of
 //! samples. [`SourceReader`] turns any `Source` into a symphonia `FormatReader`, so the rest of
@@ -13,6 +13,8 @@ mod adx;
 mod ape;
 mod au;
 mod bits;
+mod dsd;
+mod dsf;
 pub(crate) mod samples;
 mod shorten;
 mod tta;
@@ -30,7 +32,7 @@ use symphonia::core::formats::{
 	FormatInfo, FormatOptions, FormatReader, MediaInfo, SeekMode, SeekTo, SeekedTo, Track,
 };
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes, ScopedStream};
-use symphonia::core::meta::{Metadata, MetadataLog};
+use symphonia::core::meta::{Metadata, MetadataLog, MetadataRevision};
 use symphonia::core::packet::Packet;
 use symphonia::core::units::{TimeBase, Timestamp};
 
@@ -50,6 +52,7 @@ pub(crate) fn probe() -> &'static Probe {
 		probe.register_format::<SourceReader<'_, shorten::Shorten>>();
 		probe.register_format::<SourceReader<'_, au::Au>>();
 		probe.register_format::<SourceReader<'_, adx::Adx>>();
+		probe.register_format::<SourceReader<'_, dsf::Dsf>>();
 		probe
 	})
 }
@@ -75,6 +78,12 @@ trait Source: Send + Sync + Sized + 'static {
 	/// Go to `frame`, or to a block that starts at any point before it. The player skips the
 	/// rest.
 	fn seek(&mut self, file: &mut MediaSourceStream<'_>, frame: u64) -> Result<()>;
+
+	/// The tags, if the format keeps them in a place of its own. Called once, before the first
+	/// block, and leaves `file` where that starts.
+	fn read_tags(&mut self, _file: &mut MediaSourceStream<'_>) -> Result<Option<MetadataRevision>> {
+		Ok(None)
+	}
 }
 
 /// What a header says about the audio.
@@ -164,7 +173,12 @@ struct SourceReader<'s, S> {
 
 impl<'s, S: Source> SourceReader<'s, S> {
 	fn new(mut file: MediaSourceStream<'s>, options: FormatOptions) -> Result<Self> {
-		let (source, layout) = S::open(&mut file)?;
+		let (mut source, layout) = S::open(&mut file)?;
+		// Tags in formats of their own (ID3, APE) were read while probing.
+		let mut metadata = options.external_data.metadata.unwrap_or_default();
+		if let Some(tags) = source.read_tags(&mut file)? {
+			metadata.push(tags);
+		}
 		let mut params = AudioCodecParameters::new();
 		params
 			.for_codec(layout.codec)
@@ -186,8 +200,7 @@ impl<'s, S: Source> SourceReader<'s, S> {
 			source,
 			media_info: MediaInfo::from_track(&track),
 			tracks: vec![track],
-			// Tags in formats of their own (ID3, APE) were read while probing.
-			metadata: options.external_data.metadata.unwrap_or_default(),
+			metadata,
 		})
 	}
 
