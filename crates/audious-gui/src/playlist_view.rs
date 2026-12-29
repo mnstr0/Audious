@@ -692,8 +692,12 @@ impl PlaylistView {
 		});
 		let keys = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
 			match event {
-				// Redraw so the field's width follows the text.
-				InputEvent::Change => cx.notify(),
+				// Redraw so the field's width follows the text, and keep the tab in view as
+				// it grows.
+				InputEvent::Change => {
+					this.tab_reveal += 1;
+					cx.notify()
+				}
 				InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
 				InputEvent::Escape => this.finish_rename(false, window, cx),
 			}
@@ -709,6 +713,8 @@ impl PlaylistView {
 			input,
 			_subscriptions: vec![keys, blur],
 		});
+		// The tab widens to fit the field, which may push its end out of the bar.
+		self.tab_reveal += 1;
 		cx.notify();
 	}
 
@@ -1634,7 +1640,9 @@ impl PlaylistView {
 					// button and is too easy to mistake for it.
 					Some(rename) => {
 						let chars = rename.input.read(cx).value().chars().count();
-						tab.label_element(
+						// The field is often wider than a tab may normally be, so let this tab
+						// grow around it and push the next ones along.
+						tab.uncapped().label_element(
 							div()
 								.w(rems_from_px(rename_field_width(chars)))
 								// Pressing in the field places the cursor; it shouldn't also

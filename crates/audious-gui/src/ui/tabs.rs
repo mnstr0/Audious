@@ -59,6 +59,8 @@ pub struct Tab {
 	label: Option<AnyElement>,
 	prefix: Option<AnyElement>,
 	suffix: Option<AnyElement>,
+	/// Whether the tab may be wider than `TAB_MAX_WIDTH`.
+	uncapped: bool,
 }
 
 impl Tab {
@@ -82,6 +84,13 @@ impl Tab {
 	/// Something drawn after the label.
 	pub fn suffix(mut self, suffix: impl IntoElement) -> Self {
 		self.suffix = Some(suffix.into_any_element());
+		self
+	}
+
+	/// Let the tab grow as wide as its content, for a label that can't truncate (e.g. a text
+	/// field). In a capped tab such a label would spill over the next tabs.
+	pub fn uncapped(mut self) -> Self {
+		self.uncapped = true;
 		self
 	}
 }
@@ -633,10 +642,11 @@ impl RenderOnce for TabBar {
 					.relative()
 					// Each tab is exactly as wide as its content, capped at
 					// `TAB_MAX_WIDTH`: a short name gets a snug tab, a long name a
-					// capped one (the label truncates or slides). The bar scrolls when
-					// the tabs together are wider than the row.
+					// capped one (the label truncates or slides) unless it is
+					// `uncapped`. The bar scrolls when the tabs together are wider
+					// than the row.
 					.flex_shrink_0()
-					.max_w(rems_from_px(TAB_MAX_WIDTH))
+					.when(!tab.uncapped, |t| t.max_w(rems_from_px(TAB_MAX_WIDTH)))
 					.h(rems_from_px(TAB_HEIGHT))
 					.px(rems_from_px(TAB_PADDING_X))
 					.gap_1()
