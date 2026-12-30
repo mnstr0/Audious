@@ -1963,9 +1963,9 @@ mod tests {
 
 	#[test]
 	fn eclipse_shots_join_the_film_only_during_an_eclipse() {
-		// A little over one round of the shots, from half an hour before the height of each
-		// eclipse: 6 February and 2 August 2027, 12 January and 31 December 2028.
-		let seconds = 2_120;
+		// A little over the 14 shots in which each eclipse shot has a turn, from half an hour before
+		// the height of each eclipse: 6 February and 2 August 2027, 12 January and 31 December 2028.
+		let seconds = 2_450;
 		for start in [1_801_927_800.0, 1_817_199_420.0] {
 			let shown = play(start, seconds).0;
 			assert_eq!(shown.len(), 2, "{shown:?}");
@@ -2005,7 +2005,7 @@ mod tests {
 		let mut changes = Vec::new();
 		let mut last = first;
 		// Two times through all the shots and a little more, second by second.
-		for second in 0..3700 {
+		for second in 0..11_500 {
 			scene.time = second as f32;
 			let [now, soon] = scene.weathers();
 			if now != last {
@@ -2016,7 +2016,7 @@ mod tests {
 			scene.time += CLOUDS_AHEAD;
 			assert_eq!(scene.weathers()[0], soon);
 		}
-		assert_eq!(changes, [1815, 3630]);
+		assert_eq!(changes, [5615, 11_230]);
 		assert_ne!(last, first);
 	}
 

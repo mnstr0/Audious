@@ -3,9 +3,9 @@
 //! The PS3's Earth is filmed like a documentary: thirty recorded camera paths that swoop in,
 //! skim along the horizon, zoom in with a long lens or drift far away, hardly ever with the
 //! Earth plainly in the middle. These shots borrow that idea; every path and number here is
-//! our own (see [`SHOTS`]). Each shot moves steadily from one [`Pose`] to another, then the
-//! picture fades to black and back on the next (see [`shot_at`]). The shots come in a random order,
-//! different for every film (see [`order`]).
+//! our own (see [`SHOTS`]). Each shot glides from its first [`Pose`] to its last, some by way of
+//! others (see [`Shot::pose_at`]), then the picture fades to black and back on the next (see
+//! [`shot_at`]). The shots come in a random order, different for every film (see [`order`]).
 //!
 //! A few more shots go to look at an eclipse, and join the others only while there is one (see
 //! [`eclipse_shot_at`]).
@@ -34,6 +34,16 @@ enum Course {
 	/// The middle of the Moon's shadow, in a solar eclipse, which is 0, 0: the camera goes along
 	/// with it as it crosses the Earth.
 	Shadow,
+	/// An orbit round the Earth, for flights that go a long way round it or right over a pole,
+	/// where a map's directions spin. The place it sets out from is 0, 0. Longitude is how far
+	/// along it the camera has come, latitude how far to the left of it, and bearings are counted
+	/// from its left: 90 is straight ahead along it.
+	Orbit {
+		/// The longitude (from wherever it is noon right now) and latitude it sets out from.
+		over: (f32, f32),
+		/// The compass bearing it sets out on (degrees clockwise from north).
+		heading: f32,
+	},
 }
 
 /// Which way a camera that isn't looking straight down looks.
@@ -78,8 +88,8 @@ struct Shot {
 	course: Course,
 	towards: Towards,
 	upright: Upright,
-	from: Pose,
-	to: Pose,
+	/// Where the camera goes, from first to last, taking equally long from each to the next.
+	poses: &'static [Pose],
 }
 
 /// A [`Pose`], in the order of its fields.
@@ -101,16 +111,18 @@ const fn pose(
 	}
 }
 
-/// The shots, in turn. After the last, the first comes round again.
-const SHOTS: [Shot; 14] = [
+/// The shots. Each round of the film shows them all once, in a random order (see [`order`]).
+const SHOTS: [Shot; 35] = [
 	// The whole globe, its evening side in view, slowly coming closer.
 	Shot {
 		seconds: 150.0,
 		course: Course::Map,
 		towards: Towards::Bearing(90.0),
 		upright: Upright::North,
-		from: pose(58.0, 24.0, 3.5, 0.0, 0.0, 20.5),
-		to: pose(-22.0, 12.0, 2.9, 0.1, 0.0, 20.5),
+		poses: &[
+			pose(58.0, 24.0, 3.5, 0.0, 0.0, 20.5),
+			pose(-22.0, 12.0, 2.9, 0.1, 0.0, 20.5),
+		],
 	},
 	// Sunrise: from the night side, the sun comes up over the Earth's edge.
 	Shot {
@@ -118,8 +130,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Sun,
 		towards: Towards::Sun,
 		upright: Upright::Horizon,
-		from: pose(171.0, 6.0, 2.3, 0.94, 6.0, 17.0),
-		to: pose(136.0, -5.0, 2.12, 0.96, -5.0, 17.0),
+		poses: &[
+			pose(171.0, 6.0, 2.3, 0.94, 6.0, 17.0),
+			pose(136.0, -5.0, 2.12, 0.96, -5.0, 17.0),
+		],
 	},
 	// Up through the southern seas, the globe filling half the picture.
 	Shot {
@@ -127,8 +141,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(55.0),
 		upright: Upright::North,
-		from: pose(84.0, -42.0, 4.1, 0.62, 12.0, 12.5),
-		to: pose(12.0, -8.0, 3.8, 0.55, 4.0, 12.5),
+		poses: &[
+			pose(84.0, -42.0, 4.1, 0.62, 12.0, 12.5),
+			pose(12.0, -8.0, 3.8, 0.55, 4.0, 12.5),
+		],
 	},
 	// Low over the day side, skimming along the horizon.
 	Shot {
@@ -136,8 +152,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(62.0),
 		upright: Upright::Horizon,
-		from: pose(-52.0, 14.0, 1.85, 0.86, -7.0, 19.0),
-		to: pose(24.0, 40.0, 1.7, 0.88, 5.0, 19.0),
+		poses: &[
+			pose(-52.0, 14.0, 1.85, 0.86, -7.0, 19.0),
+			pose(24.0, 40.0, 1.7, 0.88, 5.0, 19.0),
+		],
 	},
 	// Night: the lights of the cities pass below.
 	Shot {
@@ -145,8 +163,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(340.0),
 		upright: Upright::North,
-		from: pose(-152.0, 42.0, 2.3, 0.35, 0.0, 17.0),
-		to: pose(-232.0, 20.0, 2.15, 0.45, -8.0, 17.0),
+		poses: &[
+			pose(-152.0, 42.0, 2.3, 0.35, 0.0, 17.0),
+			pose(-232.0, 20.0, 2.15, 0.45, -8.0, 17.0),
+		],
 	},
 	// Far out, the globe small and to one side among the stars.
 	Shot {
@@ -154,8 +174,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(255.0),
 		upright: Upright::North,
-		from: pose(104.0, -14.0, 11.5, 0.8, 0.0, 11.0),
-		to: pose(62.0, 6.0, 8.0, 0.7, 5.0, 11.0),
+		poses: &[
+			pose(104.0, -14.0, 11.5, 0.8, 0.0, 11.0),
+			pose(62.0, 6.0, 8.0, 0.7, 5.0, 11.0),
+		],
 	},
 	// A long lens on the line between day and night.
 	Shot {
@@ -163,8 +185,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(20.0),
 		upright: Upright::North,
-		from: pose(96.0, -24.0, 4.8, 0.3, -14.0, 6.0),
-		to: pose(66.0, 32.0, 4.5, 0.4, 10.0, 6.5),
+		poses: &[
+			pose(96.0, -24.0, 4.8, 0.3, -14.0, 6.0),
+			pose(66.0, 32.0, 4.5, 0.4, 10.0, 6.5),
+		],
 	},
 	// Diving from far away to just above the ground.
 	Shot {
@@ -172,8 +196,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(205.0),
 		upright: Upright::Horizon,
-		from: pose(-64.0, 30.0, 6.5, 0.1, 16.0, 17.0),
-		to: pose(-18.0, 4.0, 1.8, 0.86, 0.0, 19.0),
+		poses: &[
+			pose(-64.0, 30.0, 6.5, 0.1, 16.0, 17.0),
+			pose(-18.0, 4.0, 1.8, 0.86, 0.0, 19.0),
+		],
 	},
 	// Round the top of the world.
 	Shot {
@@ -181,8 +207,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(180.0),
 		upright: Upright::Horizon,
-		from: pose(128.0, 62.0, 2.7, 0.45, 9.0, 16.0),
-		to: pose(-6.0, 74.0, 2.5, 0.6, -9.0, 16.0),
+		poses: &[
+			pose(128.0, 62.0, 2.7, 0.45, 9.0, 16.0),
+			pose(-6.0, 74.0, 2.5, 0.6, -9.0, 16.0),
+		],
 	},
 	// Close on the sea where it mirrors the sun.
 	Shot {
@@ -190,8 +218,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(262.0),
 		upright: Upright::North,
-		from: pose(58.0, 8.0, 3.0, 0.6, 0.0, 10.0),
-		to: pose(34.0, -12.0, 2.8, 0.42, 10.0, 11.0),
+		poses: &[
+			pose(58.0, 8.0, 3.0, 0.6, 0.0, 10.0),
+			pose(34.0, -12.0, 2.8, 0.42, 10.0, 11.0),
+		],
 	},
 	// Sunset: the sun sinks behind the Earth's edge and night falls.
 	Shot {
@@ -199,8 +229,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Sun,
 		towards: Towards::Sun,
 		upright: Upright::Horizon,
-		from: pose(-134.0, -8.0, 2.5, 0.9, -9.0, 20.0),
-		to: pose(-164.0, 5.0, 2.7, 0.98, 4.0, 20.0),
+		poses: &[
+			pose(-134.0, -8.0, 2.5, 0.9, -9.0, 20.0),
+			pose(-164.0, 5.0, 2.7, 0.98, 4.0, 20.0),
+		],
 	},
 	// Round the bottom of the world.
 	Shot {
@@ -208,8 +240,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(20.0),
 		upright: Upright::Horizon,
-		from: pose(-96.0, -58.0, 3.2, 0.5, -16.0, 14.0),
-		to: pose(38.0, -70.0, 2.9, 0.4, 8.0, 15.0),
+		poses: &[
+			pose(-96.0, -58.0, 3.2, 0.5, -16.0, 14.0),
+			pose(38.0, -70.0, 2.9, 0.4, 8.0, 15.0),
+		],
 	},
 	// Zooming out from a small patch of the evening side.
 	Shot {
@@ -217,8 +251,10 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(120.0),
 		upright: Upright::North,
-		from: pose(66.0, 36.0, 4.4, 0.35, -10.0, 5.5),
-		to: pose(40.0, 20.0, 4.6, 0.1, 0.0, 16.0),
+		poses: &[
+			pose(66.0, 36.0, 4.4, 0.35, -10.0, 5.5),
+			pose(40.0, 20.0, 4.6, 0.1, 0.0, 16.0),
+		],
 	},
 	// Leaving the Earth behind.
 	Shot {
@@ -226,8 +262,333 @@ const SHOTS: [Shot; 14] = [
 		course: Course::Map,
 		towards: Towards::Bearing(300.0),
 		upright: Upright::North,
-		from: pose(4.0, 26.0, 2.0, 0.55, 8.0, 18.0),
-		to: pose(88.0, -10.0, 9.5, 0.0, 0.0, 15.0),
+		poses: &[
+			pose(4.0, 26.0, 2.0, 0.55, 8.0, 18.0),
+			pose(88.0, -10.0, 9.5, 0.0, 0.0, 15.0),
+		],
+	},
+	// From the southern seas right over the South Pole and up the other side, and at last a look
+	// out past the Earth's edge.
+	Shot {
+		seconds: 195.0,
+		course: Course::Orbit {
+			over: (82.0, -52.0),
+			heading: 184.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 3.5, 0.6, 4.0, 11.0),
+			pose(50.0, 0.0, 3.6, 0.3, 0.0, 11.0),
+			pose(100.0, 0.0, 3.7, 0.45, -4.0, 11.0),
+			pose(150.0, 0.0, 3.9, 1.15, 0.0, 11.0),
+		],
+	},
+	// The Earth swings in from the side of the picture, slides across it and out on the other side.
+	Shot {
+		seconds: 135.0,
+		course: Course::Orbit {
+			over: (98.0, 66.0),
+			heading: 206.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 7.6, 3.4, 82.0, 15.0),
+			pose(38.0, 0.0, 5.6, 1.8, 85.0, 15.0),
+			pose(76.0, 0.0, 3.9, 0.2, 88.0, 15.0),
+			pose(115.0, 0.0, 2.8, -1.2, 92.0, 15.0),
+		],
+	},
+	// Looking out past the Earth's edge, along the line between day and night and over the top.
+	Shot {
+		seconds: 180.0,
+		course: Course::Orbit {
+			over: (84.0, 14.0),
+			heading: 352.0,
+		},
+		towards: Towards::Bearing(0.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 5.2, 1.7, 38.0, 12.5),
+			pose(45.0, 0.0, 5.1, 1.4, 42.0, 11.5),
+			pose(135.0, 0.0, 5.1, 1.35, 42.0, 11.5),
+		],
+	},
+	// In from far away, then round the Earth with its edge across the picture.
+	Shot {
+		seconds: 240.0,
+		course: Course::Orbit {
+			over: (-60.0, 18.0),
+			heading: 105.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 11.0, 0.25, -52.0, 11.0),
+			pose(45.0, 0.0, 7.4, 0.25, -52.0, 10.5),
+			pose(90.0, 0.0, 4.6, 0.35, -44.0, 10.0),
+			pose(130.0, 0.0, 4.1, 1.05, -30.0, 10.0),
+			pose(175.0, 0.0, 4.1, 1.15, -26.0, 10.0),
+		],
+	},
+	// Down on the sunny side, from the southern seas to the Arctic, the picture upside down.
+	Shot {
+		seconds: 190.0,
+		course: Course::Orbit {
+			over: (-44.0, -34.0),
+			heading: 38.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 3.2, 0.3, 186.0, 12.0),
+			pose(60.0, 0.0, 2.95, 0.3, 204.0, 12.0),
+			pose(125.0, 0.0, 3.7, 0.42, 228.0, 10.0),
+		],
+	},
+	// From day into night, right over the North Pole.
+	Shot {
+		seconds: 170.0,
+		course: Course::Orbit {
+			over: (-54.0, 46.0),
+			heading: 8.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 4.3, 0.4, -32.0, 8.0),
+			pose(115.0, 0.0, 4.2, 0.42, -24.0, 8.0),
+		],
+	},
+	// From the afternoon into the night over the southern seas, leaning over.
+	Shot {
+		seconds: 150.0,
+		course: Course::Orbit {
+			over: (38.0, -37.0),
+			heading: 84.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 4.7, 0.7, 118.0, 8.5),
+			pose(80.0, 0.0, 4.7, 0.66, 124.0, 8.5),
+		],
+	},
+	// A long lens on the horizon as the ground comes over it.
+	Shot {
+		seconds: 200.0,
+		course: Course::Orbit {
+			over: (-46.0, 20.0),
+			heading: 128.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 2.35, 0.97, 3.0, 5.2),
+			pose(110.0, 0.0, 2.3, 0.99, -3.0, 5.2),
+		],
+	},
+	// A very long lens on the thin air at the Earth's edge.
+	Shot {
+		seconds: 200.0,
+		course: Course::Orbit {
+			over: (-112.0, -40.0),
+			heading: 70.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 5.2, 1.05, -40.0, 3.0),
+			pose(35.0, 0.0, 5.2, 1.02, -36.0, 3.0),
+			pose(70.0, 0.0, 5.2, 0.99, -34.0, 3.0),
+		],
+	},
+	// Mostly space: the Earth's edge rolls by at the side of the picture.
+	Shot {
+		seconds: 150.0,
+		course: Course::Orbit {
+			over: (66.0, -32.0),
+			heading: 196.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 6.5, 2.2, -64.0, 16.0),
+			pose(140.0, 0.0, 6.5, 2.15, -70.0, 16.0),
+		],
+	},
+	// Zooming out from a small patch to the whole globe, and in again on another.
+	Shot {
+		seconds: 190.0,
+		course: Course::Orbit {
+			over: (-128.0, -62.0),
+			heading: 24.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 5.2, 0.6, 2.0, 5.2),
+			pose(24.0, 0.0, 5.2, 0.65, 2.0, 12.0),
+			pose(48.0, 0.0, 5.2, 0.8, 0.0, 22.0),
+			pose(72.0, 0.0, 5.2, 0.86, -8.0, 11.0),
+			pose(96.0, 0.0, 5.2, 0.84, -22.0, 5.2),
+		],
+	},
+	// A wide view that looks up from below the Earth, sweeps across it and out over the top.
+	Shot {
+		seconds: 70.0,
+		course: Course::Orbit {
+			over: (98.0, 20.0),
+			heading: 238.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 3.6, 1.3, 2.0, 21.0),
+			pose(14.0, 0.0, 3.35, 0.62, 2.0, 21.0),
+			pose(28.0, 0.0, 3.25, 0.0, 1.0, 21.0),
+			pose(42.0, 0.0, 3.35, -0.62, 0.0, 21.0),
+			pose(56.0, 0.0, 3.6, -1.3, 0.0, 21.0),
+		],
+	},
+	// The horizon stood on end, with space on one side of the picture and the Earth on the other.
+	Shot {
+		seconds: 220.0,
+		course: Course::Orbit {
+			over: (48.0, -22.0),
+			heading: 42.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 2.35, 1.33, 86.0, 21.0),
+			pose(180.0, 0.0, 2.35, 1.33, 94.0, 21.0),
+		],
+	},
+	// Close over the ground from the southern day to the Arctic night, upside down.
+	Shot {
+		seconds: 190.0,
+		course: Course::Orbit {
+			over: (-30.0, -46.0),
+			heading: 356.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 2.2, 0.48, 177.0, 16.0),
+			pose(150.0, 0.0, 2.2, 0.5, 184.0, 16.0),
+		],
+	},
+	// Deep in space, the Earth in a corner of the picture.
+	Shot {
+		seconds: 150.0,
+		course: Course::Orbit {
+			over: (40.0, 34.0),
+			heading: 18.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 9.4, 3.5, -106.0, 18.0),
+			pose(140.0, 0.0, 9.4, 3.5, -114.0, 18.0),
+		],
+	},
+	// Low over the ground from day into night, the horizon leaning steeply.
+	Shot {
+		seconds: 200.0,
+		course: Course::Orbit {
+			over: (-46.0, -6.0),
+			heading: 16.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 2.3, 0.84, -54.0, 16.0),
+			pose(145.0, 0.0, 2.3, 0.86, -48.0, 16.0),
+		],
+	},
+	// The whole globe from far away, as the picture slowly turns upright.
+	Shot {
+		seconds: 80.0,
+		course: Course::Orbit {
+			over: (-96.0, -66.0),
+			heading: 350.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 8.8, 0.08, -56.0, 17.0),
+			pose(5.0, 0.0, 8.8, 0.08, -56.0, 17.0),
+			pose(11.0, 0.0, 8.8, 0.08, -28.0, 17.0),
+			pose(16.0, 0.0, 8.8, 0.08, 0.0, 17.0),
+		],
+	},
+	// Nothing but stars, until the camera swings round to the Earth.
+	Shot {
+		seconds: 90.0,
+		course: Course::Orbit {
+			over: (-126.0, -14.0),
+			heading: 160.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 10.4, 5.0, -44.0, 17.0),
+			pose(10.0, 0.0, 10.1, 4.2, -42.0, 17.0),
+			pose(28.0, 0.0, 9.5, 1.7, -38.0, 17.0),
+			pose(44.0, 0.0, 9.1, 0.3, -36.0, 17.0),
+			pose(52.0, 0.0, 9.0, 0.2, -36.0, 17.0),
+		],
+	},
+	// Once nearly all the way round, through day and night, turning to look out past the edge.
+	Shot {
+		seconds: 280.0,
+		course: Course::Orbit {
+			over: (-118.0, -4.0),
+			heading: 142.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 3.75, 0.8, -174.0, 11.0),
+			pose(75.0, 0.0, 3.75, 0.76, -174.0, 11.0),
+			pose(150.0, 0.0, 3.7, 0.47, -166.0, 11.0),
+			pose(225.0, 0.0, 3.75, 0.6, -100.0, 11.0),
+			pose(300.0, 0.0, 3.85, 1.1, -78.0, 11.0),
+		],
+	},
+	// A long lens near the horizon, upside down.
+	Shot {
+		seconds: 230.0,
+		course: Course::Orbit {
+			over: (-34.0, 66.0),
+			heading: 62.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 3.8, 0.88, 163.0, 5.0),
+			pose(65.0, 0.0, 4.2, 0.88, 167.0, 5.4),
+			pose(130.0, 0.0, 4.5, 0.88, 169.0, 6.4),
+		],
+	},
+	// Once round the Earth, looking nearly straight down.
+	Shot {
+		seconds: 290.0,
+		course: Course::Orbit {
+			over: (-142.0, -4.0),
+			heading: 146.0,
+		},
+		towards: Towards::Bearing(90.0),
+		upright: Upright::Horizon,
+		poses: &[
+			pose(0.0, 0.0, 3.4, 0.28, 72.0, 11.5),
+			pose(85.0, 0.0, 3.4, 0.28, 72.0, 11.5),
+			pose(170.0, 0.0, 3.4, 0.24, 62.0, 11.5),
+			pose(255.0, 0.0, 3.4, 0.15, 8.0, 11.5),
+			pose(340.0, 0.0, 3.4, 0.2, -40.0, 11.5),
+		],
 	},
 ];
 
@@ -258,8 +619,10 @@ const SOLAR_ECLIPSE: Shot = Shot {
 	course: Course::Shadow,
 	towards: Towards::Bearing(0.0),
 	upright: Upright::North,
-	from: pose(16.0, -12.0, 3.2, 0.0, 0.0, 18.0),
-	to: pose(-9.0, 7.0, 2.1, 0.0, 0.0, 18.0),
+	poses: &[
+		pose(16.0, -12.0, 3.2, 0.0, 0.0, 18.0),
+		pose(-9.0, 7.0, 2.1, 0.0, 0.0, 18.0),
+	],
 };
 
 /// The shot of the Moon covering the sun: how far from the Earth's middle the camera is (Earth
@@ -344,17 +707,21 @@ fn moon_over_sun(share: f32, sky: Sky) -> Aim {
 	}
 }
 
+/// Each eclipse shot has a turn once in this many of the film's own shots. An eclipse is over in a
+/// few hours, so they don't wait for all of the [`SHOTS`].
+const ECLIPSE_ROUND: usize = 14;
+
 /// The eclipse shot that film number `film` shows next, once `played` of the [`SHOTS`] have ended,
-/// if there is an `eclipse` now and it is a shot's turn. Each has its turn once in every round, at
-/// a random change of shot of its own, but never as a round starts.
+/// if there is an `eclipse` now and it is a shot's turn. Each has its turn once in every
+/// [`ECLIPSE_ROUND`] shots, at a random change of shot of its own, but never at the first.
 pub fn eclipse_turn(film: u32, played: usize, eclipse: Eclipse) -> Option<EclipseShot> {
-	let round = played / SHOTS.len();
-	let mut turns: [usize; SHOTS.len() - 1] = std::array::from_fn(|k| k + 1);
+	let round = played / ECLIPSE_ROUND;
+	let mut turns: [usize; ECLIPSE_ROUND - 1] = std::array::from_fn(|k| k + 1);
 	for k in (1..turns.len()).rev() {
 		let dice = unit(film.wrapping_mul(1_009) ^ (round * 7_919 + k) as u32);
 		turns.swap(k, (dice * (k + 1) as f32) as usize);
 	}
-	let now = played % SHOTS.len();
+	let now = played % ECLIPSE_ROUND;
 	let shots = eclipse.shots().iter().zip(turns);
 	shots
 		.filter(|(_, turn)| *turn == now)
@@ -443,17 +810,58 @@ fn playing(time: f32, film: u32) -> (usize, f32) {
 }
 
 impl Shot {
+	/// Where the camera is `share` (0 to 1) of the way through the shot: gliding through each of its
+	/// poses in turn, or steadily from one to the other if there are only two. Distance and lens
+	/// change by the same *factor* each second, so coming closer looks as fast from far away as from
+	/// nearby.
+	fn pose_at(self, share: f32) -> Pose {
+		let last = self.poses.len() - 1;
+		let along = share.clamp(0.0, 1.0) * last as f32;
+		let leg = (along as usize).min(last - 1);
+		let glide = |value: fn(&Pose) -> f32| {
+			let at = |k: usize| value(&self.poses[k]);
+			let (from, to) = (at(leg), at(leg + 1));
+			// At either end, the flight is taken to come from or carry on straight.
+			let before = if leg > 0 {
+				at(leg - 1)
+			} else {
+				2.0 * from - to
+			};
+			let after = if leg + 1 < last {
+				at(leg + 2)
+			} else {
+				2.0 * to - from
+			};
+			curve([before, from, to, after], along - leg as f32)
+		};
+		Pose {
+			longitude: glide(|pose| pose.longitude),
+			latitude: glide(|pose| pose.latitude),
+			distance: glide(|pose| pose.distance.ln()).exp(),
+			tilt: glide(|pose| pose.tilt),
+			roll: glide(|pose| pose.roll),
+			lens: glide(|pose| pose.lens.ln()).exp(),
+		}
+	}
+
 	/// The camera's aim `share` (0 to 1) of the way through the shot, with the middle of the
 	/// Moon's shadow at `shadow` (only [`Course::Shadow`] uses it).
 	fn aim(self, share: f32, sun: Vector, shadow: Vector) -> Aim {
-		let pose = self.from.moved_to(self.to, share);
+		let pose = self.pose_at(share);
 		let (longitude, latitude) = (pose.longitude.to_radians(), pose.latitude.to_radians());
-		let below = match self.course {
-			Course::Map => surface(longitude_of(sun) + longitude, latitude),
-			Course::Sun => beside(sun, longitude, latitude),
-			Course::Shadow => beside(shadow, longitude, latitude),
+		let on_map = |place| {
+			let (east, north) = compass(place);
+			(place, east, north)
 		};
-		let (east, north) = compass(below);
+		let (below, east, north) = match self.course {
+			Course::Map => on_map(surface(longitude_of(sun) + longitude, latitude)),
+			Course::Sun => on_map(beside(sun, longitude, latitude)),
+			Course::Shadow => on_map(beside(shadow, longitude, latitude)),
+			Course::Orbit { over, heading } => {
+				let from = surface(longitude_of(sun) + over.0.to_radians(), over.1.to_radians());
+				on_orbit(from, heading, longitude, latitude)
+			}
+		};
 		let ahead = match self.towards {
 			Towards::Bearing(degrees) => {
 				let (sin, cos) = degrees.to_radians().sin_cos();
@@ -480,21 +888,13 @@ impl Shot {
 	}
 }
 
-impl Pose {
-	/// `share` of the way from this pose to `to`, steadily. Distance and lens change by the same
-	/// *factor* each second, so coming closer looks as fast from far away as from nearby.
-	fn moved_to(self, to: Pose, share: f32) -> Pose {
-		let steady = |a: f32, b: f32| a + (b - a) * share;
-		let factor = |a: f32, b: f32| a * (b / a).powf(share);
-		Pose {
-			longitude: steady(self.longitude, to.longitude),
-			latitude: steady(self.latitude, to.latitude),
-			distance: factor(self.distance, to.distance),
-			tilt: steady(self.tilt, to.tilt),
-			roll: steady(self.roll, to.roll),
-			lens: factor(self.lens, to.lens),
-		}
-	}
+/// The number `share` (0 to 1) of the way from `values[1]` to `values[2]`, on a smooth curve (a
+/// *Catmull-Rom spline*) that also takes in the one before and the one after them, so nothing jerks
+/// where one stretch of a flight meets the next.
+fn curve([before, from, to, after]: [f32; 4], share: f32) -> f32 {
+	let bend = 2.0 * before - 5.0 * from + 4.0 * to - after;
+	let twist = 3.0 * (from - to) + after - before;
+	from + 0.5 * share * (to - before + share * (bend + share * twist))
 }
 
 /// The place at `longitude` and `latitude` (radians) when `middle` counts as 0, 0.
@@ -505,6 +905,26 @@ fn beside(middle: Vector, longitude: f32, latitude: f32) -> Vector {
 		scaled(middle, place.2),
 		plus(scaled(east, place.0), scaled(north, place.1)),
 	))
+}
+
+/// The place `along` and `aside` (radians) on the orbit that sets out from `from` on the compass
+/// bearing `heading` (see [`Course::Orbit`]), and which way is ahead and left there (one unit long
+/// each).
+fn on_orbit(from: Vector, heading: f32, along: f32, aside: f32) -> (Vector, Vector, Vector) {
+	let (east, north) = compass(from);
+	let (sin, cos) = heading.to_radians().sin_cos();
+	let ahead = plus(scaled(north, cos), scaled(east, sin));
+	let left = plus(scaled(north, sin), scaled(east, -cos));
+	// The orbit is the equator of a map of its own, turned to where it really is.
+	let turned = |v: Vector| {
+		plus(
+			scaled(ahead, v.0),
+			plus(scaled(left, v.1), scaled(from, v.2)),
+		)
+	};
+	let place = surface(along, aside);
+	let (on, across) = compass(place);
+	(turned(place), turned(on), turned(across))
 }
 
 /// Which way is east and north on the ground at `place` (one unit long each).
@@ -598,7 +1018,7 @@ mod tests {
 					.min_by(|a, b| height(*a).abs().total_cmp(&height(*b).abs()))
 					.expect("there are steps");
 				let aim = shot.aim(crossing, sun, sun);
-				assert!(between(aim.forward, sun) < shot.from.lens);
+				assert!(between(aim.forward, sun) < shot.poses[0].lens);
 			}
 		}
 	}
@@ -633,7 +1053,7 @@ mod tests {
 	fn films_open_on_any_shot_and_run_in_different_orders() {
 		let sun = surface(0.0, 0.0);
 		let mut opened = [0; SHOTS.len()];
-		for film in 0..1400 {
+		for film in 0..100 * SHOTS.len() as u32 {
 			let first = showing(0.0, film);
 			opened[first] += 1;
 			assert_eq!(shot_at(0.0, film, sun).0, SHOTS[first].aim(0.0, sun, sun));
@@ -738,9 +1158,9 @@ mod tests {
 		for film in 0..200 {
 			for round in 0..3 {
 				for eclipse in [Eclipse::Solar, Eclipse::Lunar] {
-					let first = round * SHOTS.len();
+					let first = round * ECLIPSE_ROUND;
 					assert_eq!(eclipse_turn(film, first, eclipse), None);
-					let shown: Vec<EclipseShot> = (first..first + SHOTS.len())
+					let shown: Vec<EclipseShot> = (first..first + ECLIPSE_ROUND)
 						.filter_map(|played| eclipse_turn(film, played, eclipse))
 						.collect();
 					assert_eq!(shown.len(), eclipse.shots().len());
@@ -752,13 +1172,94 @@ mod tests {
 
 	#[test]
 	fn the_shots_differ_like_a_films() {
-		let distances = SHOTS.map(|shot| shot.from.distance.min(shot.to.distance));
+		let distances = SHOTS.map(|shot| {
+			let distances = shot.poses.iter().map(|pose| pose.distance);
+			distances.fold(f32::INFINITY, f32::min)
+		});
 		assert!(distances.iter().any(|d| *d < 1.8), "none is close");
 		assert!(distances.iter().any(|d| *d > 7.0), "none is far away");
 		assert!(
-			SHOTS.iter().any(|shot| shot.from.lens < 7.0),
+			SHOTS.iter().any(|shot| shot.poses[0].lens < 7.0),
 			"no long lens"
 		);
-		assert!(SHOTS.iter().filter(|shot| shot.from.tilt > 0.8).count() >= 3);
+		assert!(SHOTS.iter().filter(|shot| shot.poses[0].tilt > 0.8).count() >= 3);
+	}
+
+	#[test]
+	fn no_shot_stands_still() {
+		let sun = surface(0.0, 0.0);
+		for shot in SHOTS {
+			let start = normalised(shot.aim(0.0, sun, sun).at);
+			// How far round the Earth the camera gets from where it set out (degrees).
+			let farthest = (1..=20)
+				.map(|step| normalised(shot.aim(step as f32 / 20.0, sun, sun).at))
+				.map(|place| between(place, start))
+				.fold(0.0, f32::max);
+			assert!(farthest > 10.0, "only {farthest} degrees: {shot:?}");
+		}
+	}
+
+	#[test]
+	fn a_flight_passes_through_all_its_poses() {
+		let near = |a: f32, b: f32| (a - b).abs() < 1e-3 * (1.0 + b.abs());
+		for shot in SHOTS {
+			let last = shot.poses.len() - 1;
+			for (k, &wanted) in shot.poses.iter().enumerate() {
+				let pose = shot.pose_at(k as f32 / last as f32);
+				assert!(near(pose.longitude, wanted.longitude), "{pose:?}");
+				assert!(near(pose.distance, wanted.distance), "{pose:?}");
+				assert!(near(pose.tilt, wanted.tilt), "{pose:?}");
+				assert!(near(pose.roll, wanted.roll), "{pose:?}");
+				assert!(near(pose.lens, wanted.lens), "{pose:?}");
+			}
+		}
+		// With only two poses, it goes steadily: halfway in time is halfway there.
+		let halfway = SHOTS[0].pose_at(0.5);
+		assert!(near(halfway.longitude, 18.0) && near(halfway.latitude, 18.0));
+		assert!(near(halfway.distance, (3.5_f32 * 2.9).sqrt()));
+	}
+
+	#[test]
+	fn an_orbit_sets_out_on_its_heading() {
+		let from = surface(0.6, 0.4);
+		let (east, north) = compass(from);
+		for (heading, ahead, left) in [(0.0, north, scaled(east, -1.0)), (90.0, east, north)] {
+			let (place, on, across) = on_orbit(from, heading, 0.0, 0.0);
+			assert!(between(place, from) < 0.1);
+			assert!(between(on, ahead) < 0.1 && between(across, left) < 0.1);
+			// A quarter of the way round, it is straight above where it was heading.
+			let (place, _, _) = on_orbit(from, heading, 90_f32.to_radians(), 0.0);
+			assert!(between(place, ahead) < 0.1);
+		}
+	}
+
+	#[test]
+	fn the_ground_never_races_across_the_picture() {
+		// The light's sheet glides well only while the picture moves by less than one of its
+		// squares in one of its stretches of time (see `earth.rs`: 100,000 squares, 12 stretches a
+		// second). A square picture two units wide is about 316 squares across.
+		let fastest_allowed = 2.0 / 316.0 * 12.0;
+		let sun = surface(0.0, 0.3);
+		for shot in SHOTS {
+			let mut fastest: f32 = 0.0;
+			for second in 0..shot.seconds as usize {
+				let camera = |later: f32| {
+					let share = (second as f32 + later) / shot.seconds;
+					Camera::new(shot.aim(share, sun, sun), -1.0, -1.0, 2.0, 2.0)
+				};
+				let (now, next) = (camera(0.0), camera(0.5));
+				for spot in 0..2592 {
+					let (column, row) = ((spot % 72) as f32, (spot / 72) as f32);
+					let latitude = (row * 5.0 - 87.5).to_radians();
+					let place = surface((column * 5.0).to_radians(), latitude);
+					let (x, y) = project(now, place);
+					if now.facing(place) > 0.0 && x.abs() < 1.0 && y.abs() < 1.0 {
+						let (to_x, to_y) = project(next, place);
+						fastest = fastest.max((to_x - x).hypot(to_y - y) / 0.5);
+					}
+				}
+			}
+			assert!(fastest < fastest_allowed, "{fastest}: {shot:?}");
+		}
 	}
 }
