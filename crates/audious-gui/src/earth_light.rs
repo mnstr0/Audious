@@ -11,8 +11,9 @@
 //!
 //! **Sunlight** crossing the air is knocked about by its molecules, blue light much more than
 //! red, so what reaches the ground from a low sun is dim and has turned orange. The land shows that
-//! color (see [`ground_sunlight_table`]); clouds stand above the thickest air and lose less (see
-//! [`sunlight_table`]).
+//! color, and so does the sun's shine on the sea (see [`ground_sunlight_table`]); clouds stand above the thickest air and lose less (see
+//! [`sunlight_table`]). The light of land and clouds far away turns a little warmer in the same way,
+//! as it crosses the air to us (see [`warmed_by_air`]).
 //!
 //! **Clouds** ([`crate::new_earth_weather`]) float over the ground, are lit by the same reddened
 //! sunlight, brighter on the side facing the sun, and cast shadows away from it. They turn
@@ -156,7 +157,7 @@ const EDGE_MIRROR: f32 = 2.5;
 /// strong it is at the sun and how far away it has halved (an angle, radians).
 const GLARE_GLOWS: [(f32, f32); 2] = [(0.8, 0.026), (0.16, 0.16)];
 /// The glare's color out in space, and how far from the sun it reaches (radians). The air turns it
-/// a deeper orange as the sun nears the globe's edge (see [`glare_color`]).
+/// a deeper orange as the sun nears the globe's edge (see [`glare_past_edge`]).
 const GLARE_COLOR: Rgb = [1.0, 0.76, 0.5];
 const GLARE_REACH: f32 = 1.1;
 /// What the flash adds to that as the sun crosses the globe's edge (see [`sun_flash`]): a broad
@@ -261,10 +262,10 @@ pub struct Light<'a> {
 	/// Where the sun and Moon are, as the round globe sees them.
 	sun: Vector,
 	moon: Vector,
-	/// Where the sun really is, and how strong its glare is (0 to 1).
+	/// Where the sun really is, and how strong its glare is (0 to 1), once dimmed by the air.
 	true_sun: Vector,
 	glare: f32,
-	/// The color of its glare (see [`glare_color`]).
+	/// The color of its glare (see [`glare_past_edge`]).
 	glare_color: Rgb,
 	/// How strong the flash of the sun crossing the globe's edge is (0 to 1), where its middle
 	/// is seen (see [`flash_place`]), and which way is up from the edge there (directions from
@@ -305,13 +306,14 @@ impl<'a> Light<'a> {
 		let edge = limb_point(camera, round_sun);
 		let middle = flash_place(camera, sun);
 		let up = normalised(plus(edge, scaled(middle, -dot(edge, middle))));
+		let (glare_color, glare_strength) = glare_past_edge(camera.clearance(sun) - 1.0);
 		Light {
 			camera,
 			sun: round_sun,
 			moon: stretched_unit(moon),
 			true_sun: sun,
-			glare: sun_shows(camera, sun),
-			glare_color: glare_color(camera.clearance(sun) - 1.0),
+			glare: glare_strength * sun_shows(camera, sun),
+			glare_color,
 			flash: (sun_flash(camera, sun), middle, up),
 			full_moon: (1.0 - dot(sun, moon)) / 2.0,
 			moon_shadow: None,
@@ -706,11 +708,18 @@ impl<'a> Light<'a> {
 		let dusk = smoothstep(from, to, up);
 		let glow = TWILIGHT.map(|color| dusk * color);
 		let (color, haze) = air;
+		let ground = ground_light(lit.map(|light| GROUND * light * shadow), sky, night, sea);
+		let far_ground = warmed_by_air(ground, self.ground_sunlight, steep);
+		let shine = warmed_by_air(shine, self.ground_sunlight, steep);
+		// Clouds stand above the thickest air.
+		let clouds = warmed_by_air(std::array::from_fn(cloud_light), self.sunlight, steep);
 		Raw {
-			through: ground_light(lit.map(|light| GROUND * light * shadow), sky, night, sea)
-				.map(|light| (light * (1.0 - solid)).min(1.0)),
+			// The sea is so dark that the light in the air over it hides its own color.
+			through: std::array::from_fn(|k| {
+				(lerp(far_ground[k], ground[k], sea) * (1.0 - solid)).min(1.0)
+			}),
 			added: std::array::from_fn(|k| {
-				cloud_light(k) * solid + (shine[k] + glow[k]) * (1.0 - solid) * inside
+				clouds[k] * solid + (shine[k] + glow[k]) * (1.0 - solid) * inside
 			}),
 			air: (
 				color,
@@ -737,7 +746,8 @@ impl<'a> Light<'a> {
 				.iter()
 				.map(|(tight, bright)| bright * tight_shine(flatness, *tight))
 				.sum();
-			let sunlight = self.sunlight(up);
+			// It comes from the water, under all of the air.
+			let sunlight = in_table(self.ground_sunlight, up);
 			shine = sunlight.map(|light| light * sun * strength * smoothstep(0.0, 0.12, up));
 		}
 		let moon_up = dot(place, self.moon);
@@ -758,7 +768,7 @@ impl<'a> Light<'a> {
 		self.sunlight(up).map(|light| light * caught)
 	}
 
-	/// How much sunlight gets to the clouds and the sea's shine where the sun is `up` in the sky
+	/// How much sunlight gets to the clouds where the sun is `up` in the sky
 	/// (the sine of its angle above the horizon).
 	fn sunlight(&self, up: f32) -> Rgb {
 		in_table(self.sunlight, up)
@@ -773,12 +783,24 @@ fn in_table(table: &[Rgb], up: f32) -> Rgb {
 	std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (place - left as f32))
 }
 
-/// The color of the glare of a sun seen `above` the globe's edge (Earth radii). Only the color
-/// changes: how strong the glare is doesn't depend on it.
-fn glare_color(above: f32) -> Rgb {
+/// The color of the glare of a sun seen `above` the globe's edge (Earth radii), and how much of its
+/// strength the air there leaves (0 to 1). The flash of a sun crossing the edge only takes on the
+/// color: it is so bright that it burns out the film either way.
+fn glare_past_edge(above: f32) -> (Rgb, f32) {
 	let light = sun_past_edge(above.max(0.0) / AIR_HEIGHT, AIR_HEIGHT);
 	let most = strongest(light);
-	std::array::from_fn(|k| GLARE_COLOR[k] * light[k] / most)
+	let color = std::array::from_fn(|k| GLARE_COLOR[k] * light[k] / most);
+	(color, most)
+}
+
+/// What the air does to the color of light on its way up to us from far away: `table` says how much
+/// of each color is left after crossing the same air (see [`sun_table`]), where we look down at
+/// `steep` (1 straight down to 0 along the ground). Only the color changes, as the haze already
+/// hides what is far away (see [`Light::air`]).
+fn warmed_by_air(light: Rgb, table: &[Rgb], steep: f32) -> Rgb {
+	let warmed = filtered(light, in_table(table, steep));
+	let paler = brightness(light) / brightness(warmed).max(1e-9);
+	warmed.map(|light| light * paler)
 }
 
 /// The light of the sky itself where the sun is `up` in it (the sine of its angle). It lasts a
@@ -1095,7 +1117,7 @@ mod tests {
 			let mut light = light(c, place);
 			light.sun = plus(scaled(place, steep), aside);
 			let shine = light.shine(place, plus(scaled(place, -steep), aside), 1.0);
-			brightness(shine) / brightness(light.sunlight(steep))
+			brightness(shine) / brightness(in_table(light.ground_sunlight, steep))
 		};
 		let overhead = shine(1.0);
 		assert!(
@@ -1107,19 +1129,56 @@ mod tests {
 	}
 
 	#[test]
-	fn the_suns_glare_turns_orange_towards_the_globes_edge() {
+	fn the_suns_glare_turns_orange_and_dims_towards_the_globes_edge() {
 		let redness = |above: f32| {
-			let [red, _, blue] = glare_color(above);
-			assert!((red - GLARE_COLOR[0]).abs() < 1e-6, "just as strong");
+			let ([red, _, blue], _) = glare_past_edge(above);
 			red / blue
 		};
+		let strength = |above: f32| glare_past_edge(above).1;
+		assert!(strength(0.2) > 0.99 && strength(0.0) < 0.8);
 		let in_space = GLARE_COLOR[0] / GLARE_COLOR[2];
 		assert!((redness(0.2) - in_space).abs() < 0.01);
 		assert!(redness(0.0) > 1.5 * in_space, "{}", redness(0.0));
 		for step in 0..50 {
 			let above = step as f32 / 1000.0;
 			assert!(redness(above) >= redness(above + 0.001));
+			assert!(strength(above) <= strength(above + 0.001));
 		}
+	}
+
+	#[test]
+	fn the_suns_shine_on_the_sea_dims_and_turns_orange_as_it_sets() {
+		let c = camera_at(0.0);
+		let place = surface(0.0, 0.0);
+		let (sideways, _) = compass(place);
+		// The brightest spot of the shine, with the sun `up` in the sky.
+		let shine = |up: f32| {
+			let aside = scaled(sideways, (1.0 - up * up).sqrt());
+			let mut light = light(c, place);
+			light.sun = plus(scaled(place, up), aside);
+			light.shine(place, plus(scaled(place, -up), aside), 1.0)
+		};
+		let redness = |[red, _, blue]: Rgb| red / blue;
+		assert!(redness(shine(1.0)) < 1.05, "white at noon");
+		assert!(redness(shine(0.35)) < 1.4, "still pale in the afternoon");
+		assert!(redness(shine(0.09)) > 2.3, "{}", redness(shine(0.09)));
+	}
+
+	#[test]
+	fn the_light_of_far_away_places_turns_warm_but_no_dimmer() {
+		let c = camera_at(0.0);
+		let light = light(c, c.round_at);
+		let white = [0.8; 3];
+		let redness = |table: &[Rgb], steep: f32| {
+			let warmed = warmed_by_air(white, table, steep);
+			assert!((brightness(warmed) - brightness(white)).abs() < 1e-5);
+			warmed[0] / warmed[2]
+		};
+		let (ground, clouds) = (light.ground_sunlight, light.sunlight);
+		assert!(redness(ground, 1.0) < 1.01, "white from straight above");
+		assert!(redness(ground, 0.3) > 1.2);
+		assert!(redness(clouds, 0.3) < redness(ground, 0.3), "less air");
+		assert_eq!(warmed_by_air([0.0; 3], ground, 0.3), [0.0; 3]);
 	}
 
 	#[test]
