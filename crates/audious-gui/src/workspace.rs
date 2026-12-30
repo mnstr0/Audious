@@ -37,7 +37,7 @@ use gpui::{
 	Anchor, Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
 	CursorStyle, Decorations, DismissEvent, DispatchPhase, DragMoveEvent, EmptyView, Entity,
 	ExternalPaths, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource,
-	InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+	InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
 	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, Role,
 	ScrollEvent, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled,
 	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, anchored, black,
@@ -750,6 +750,9 @@ pub struct Workspace {
 	/// drawn and shared with the overlay so notifications appear below them.
 	top_bars_height: Rc<Cell<Pixels>>,
 	seek: Entity<SliderState>,
+	/// Whether the right mouse button is held, which makes the wheel seek. Shared (`Rc`) with the
+	/// mouse listeners.
+	right_button: Rc<RightButton>,
 	/// While the seek slider is dragged: the previewed position.
 	seek_preview: Option<Duration>,
 	volume: Entity<SliderState>,
@@ -1002,6 +1005,7 @@ impl Workspace {
 			top_bars_height: overlay.read(cx).notification_top(),
 			overlay,
 			seek,
+			right_button: Rc::default(),
 			seek_preview: None,
 			volume,
 			unmute_to: None,
@@ -3225,7 +3229,8 @@ impl Workspace {
 		});
 	}
 
-	/// Show or hide the seek bar. Seeking with the keyboard or Alt + scroll works either way.
+	/// Show or hide the seek bar. Seeking with the keyboard or right-click + scroll works
+	/// either way.
 	fn toggle_seek_bar(&mut self, _: &ToggleSeekBar, _: &mut Window, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			s.settings.show_seek_bar = !s.settings.show_seek_bar
@@ -3534,20 +3539,47 @@ impl Workspace {
 		}
 	}
 
-	/// An invisible layer that makes Alt + scroll anywhere in the window work like scrolling on
-	/// the seek bar. It listens in the capture phase, which runs before the lists and sliders
-	/// under the mouse see the scroll, and stops it there so they don't move as well.
-	fn render_alt_scroll_seek(&self) -> impl IntoElement {
+	/// An invisible layer that makes scrolling with the right mouse button held, anywhere in the
+	/// window, work like scrolling on the seek bar. It listens in the capture phase, which runs
+	/// before the lists and sliders under the mouse see the scroll, and stops it there so they
+	/// don't move as well. With Alt held too, it seeks twice as far.
+	fn render_right_button_seek(&self) -> impl IntoElement {
 		let (state, seek) = (self.state.clone(), self.seek.clone());
+		let right_button = self.right_button.clone();
 		canvas(
 			|_, _, _| {},
 			move |_, _, window, _| {
+				// A scroll doesn't say which buttons are held, so keep track of the right one.
+				let button = right_button.clone();
+				window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+					if phase == DispatchPhase::Capture {
+						button.pressed(event.button);
+					}
+				});
+				let button = right_button.clone();
+				window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+					if phase == DispatchPhase::Capture {
+						button.released(event.button);
+					}
+				});
+				let button = right_button.clone();
+				window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+					if phase == DispatchPhase::Capture {
+						button.moved(event.pressed_button);
+					}
+				});
 				window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
 					if phase == DispatchPhase::Capture
-						&& scroll_seeks(&event.modifiers)
+						&& right_button.is_held()
 						&& can_seek(state.read(cx))
 					{
-						seek.update(cx, |slider, cx| slider.wheel(&event.delta, cx));
+						seek.update(cx, |slider, cx| {
+							if event.modifiers.alt {
+								slider.wheel_double(&event.delta, cx);
+							} else {
+								slider.wheel(&event.delta, cx);
+							}
+						});
 						cx.stop_propagation();
 					}
 				});
@@ -3837,7 +3869,7 @@ impl Render for Workspace {
 			)
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
-			.child(self.render_alt_scroll_seek())
+			.child(self.render_right_button_seek())
 			.children(self.track_announcement(cx))
 			.children(contents)
 			.when(full_visualizer, |d| {
@@ -3882,9 +3914,37 @@ fn can_seek(s: &AppState) -> bool {
 	s.now.is_some() && s.duration.is_some_and(|d| !d.is_zero())
 }
 
-/// Whether scrolling with these keys held seeks, wherever the mouse is: Alt and nothing else.
-fn scroll_seeks(held: &Modifiers) -> bool {
-	*held == Modifiers::alt()
+/// Remembers whether the right mouse button is held, for seeking with the wheel. The listeners
+/// that update it only borrow it, so the answer sits in a `Cell`, which can be changed anyway.
+#[derive(Default)]
+struct RightButton {
+	held: Cell<bool>,
+}
+
+impl RightButton {
+	fn pressed(&self, button: MouseButton) {
+		if button == MouseButton::Right {
+			self.held.set(true);
+		}
+	}
+
+	fn released(&self, button: MouseButton) {
+		if button == MouseButton::Right {
+			self.held.set(false);
+		}
+	}
+
+	/// The mouse moved with `button` held. If that isn't the right one, its release never reached
+	/// us (the desktop's window menu can take it), so stop waiting for it.
+	fn moved(&self, button: Option<MouseButton>) {
+		if button != Some(MouseButton::Right) {
+			self.held.set(false);
+		}
+	}
+
+	fn is_held(&self) -> bool {
+		self.held.get()
+	}
 }
 
 /// The note shown after Playlist ▸ Remove Duplicate Playlists closed `removed` playlists. It
@@ -4001,14 +4061,25 @@ mod tests {
 	}
 
 	#[test]
-	fn only_alt_on_its_own_makes_scrolling_seek() {
-		assert!(scroll_seeks(&Modifiers::alt()));
-		assert!(!scroll_seeks(&Modifiers::default()));
-		assert!(!scroll_seeks(&Modifiers::shift()));
-		assert!(!scroll_seeks(&Modifiers {
-			shift: true,
-			..Modifiers::alt()
-		}));
+	fn only_the_right_button_makes_scrolling_seek() {
+		let button = RightButton::default();
+		assert!(!button.is_held());
+		button.pressed(MouseButton::Left);
+		assert!(!button.is_held());
+		button.pressed(MouseButton::Right);
+		assert!(button.is_held());
+		button.moved(Some(MouseButton::Right));
+		assert!(button.is_held());
+		button.released(MouseButton::Right);
+		assert!(!button.is_held());
+	}
+
+	#[test]
+	fn a_missed_release_does_not_leave_scrolling_stuck_on_seeking() {
+		let button = RightButton::default();
+		button.pressed(MouseButton::Right);
+		button.moved(None);
+		assert!(!button.is_held());
 	}
 
 	#[test]

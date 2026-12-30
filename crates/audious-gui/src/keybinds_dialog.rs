@@ -145,9 +145,16 @@ const TRACKS: Group = Group {
 	],
 };
 
+/// Scrolling with the right mouse button held. Key notation has no name for that button and
+/// reads "-" as "a modifier ends here", so [`key_label`] writes this one out itself.
+const RIGHT_CLICK_SCROLL: &str = "right_click+scroll";
+
+/// The same with Alt held.
+const ALT_RIGHT_CLICK_SCROLL: &str = "alt-right_click+scroll";
+
 /// What the mouse does: dragging tracks (handled in `playlist_view.rs`) and seeking with
-/// Alt + scroll (in `workspace.rs`). "drag" and "scroll" aren't real keys; they are written like
-/// keys so they show in a key box ("Shift+Drag", "⇧Drag" on macOS).
+/// right-click + scroll (in `workspace.rs`). "drag" isn't a real key; it is written like
+/// one so it shows in a key box ("Shift+Drag", "⇧Drag" on macOS).
 const MOUSE: Group = Group {
 	title: "Mouse",
 	keybinds: &[
@@ -157,9 +164,10 @@ const MOUSE: Group = Group {
 		),
 		kb(&["shift-drag"], "Move them to the other playlist instead"),
 		kb(
-			&["alt-scroll"],
-			"Seek, anywhere in the window (like scrolling on the seek bar)",
+			&[RIGHT_CLICK_SCROLL],
+			"Seek 5 s, anywhere in the window (hold the right button and scroll)",
 		),
+		kb(&[ALT_RIGHT_CLICK_SCROLL], "Seek 10 s instead"),
 	],
 };
 
@@ -426,6 +434,14 @@ fn key_box(keys: &str, cx: &App) -> impl IntoElement {
 /// "Ctrl+K Ctrl+T". If the notation can't be read (a typo in the table), the raw text is
 /// shown instead of crashing.
 fn key_label(keys: &str) -> String {
+	match keys {
+		RIGHT_CLICK_SCROLL => return "Right-click+Scroll".to_string(),
+		ALT_RIGHT_CLICK_SCROLL if cfg!(target_os = "macos") => {
+			return "⌥Right-click+Scroll".to_string();
+		}
+		ALT_RIGHT_CLICK_SCROLL => return "Alt+Right-click+Scroll".to_string(),
+		_ => {}
+	}
 	let parsed: Result<Vec<Keystroke>, _> = keys.split_whitespace().map(parse_key).collect();
 	match parsed {
 		Ok(keystrokes) => shortcut_text(&keystrokes),
@@ -537,12 +553,15 @@ mod tests {
 
 	#[test]
 	fn drags_show_like_keys() {
+		assert_eq!(key_label(RIGHT_CLICK_SCROLL), "Right-click+Scroll");
 		if cfg!(target_os = "macos") {
 			assert_eq!(key_label("drag"), "Drag");
 			assert_eq!(key_label("shift-drag"), "⇧Drag");
+			assert_eq!(key_label(ALT_RIGHT_CLICK_SCROLL), "⌥Right-click+Scroll");
 		} else {
 			assert_eq!(key_label("drag"), "Drag");
 			assert_eq!(key_label("shift-drag"), "Shift+Drag");
+			assert_eq!(key_label(ALT_RIGHT_CLICK_SCROLL), "Alt+Right-click+Scroll");
 		}
 	}
 

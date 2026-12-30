@@ -223,6 +223,11 @@ impl SliderState {
 		self.scroll(wheel_notches(delta), cx);
 	}
 
+	/// Like [`SliderState::wheel`], but each notch counts twice.
+	pub fn wheel_double(&mut self, delta: &ScrollDelta, cx: &mut Context<Self>) {
+		self.scroll(2.0 * wheel_notches(delta), cx);
+	}
+
 	/// The mouse wheel turned over the slider by `notches` (positive raises the value, see
 	/// [`wheel_notches`]). Each whole notch moves the value by the wheel step and reports it as
 	/// final.

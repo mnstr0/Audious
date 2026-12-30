@@ -48,6 +48,7 @@ To see the log, use a debug build (without `--release`): the release player has 
 - **Track notifications** are Windows' own. To show Audious' name on them, it adds one entry to the registry, under `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\io.github.mnstr0.audious`.
 - **Window:** Audious draws the title bar and its buttons; Windows does the moving, snapping, resizing and the shadow.
 - **Miniplayer:** can't be opened while the window is maximized; restore the window first. It doesn't stay above other windows, as it does on KDE Plasma.
+- **Right-click + scroll** to seek: over the title bar or the miniplayer's cover, which Windows treats as a title bar, moving the mouse stops the seeking until you press the right button again.
 - **Color picker:** the eyedropper for the Blur Scope color opens Windows' color dialog, through PowerShell.
 - **Times** in the play history use the clock offset in force today, so a time from the other half of the year (summer or winter time) can be an hour off.
 - **Network folders** are recognised when added by their network name (`\\server\share`). One connected as a drive letter (`Z:`) is treated like a local disk.
