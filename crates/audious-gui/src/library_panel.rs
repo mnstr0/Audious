@@ -7,7 +7,8 @@
 //!
 //! Ctrl+click (⌘-click on macOS) and Shift+click pick several rows, and Ctrl+A picks every row
 //! shown (only the matching ones while filtering). A bar under the list then adds them all to
-//! the current playlist or to a new one, and dragging any picked row drags them all.
+//! the current playlist or to a new one. The `+` button on any picked row also adds them all,
+//! and dragging any picked row drags them all.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -1460,7 +1461,7 @@ impl LibraryPanel {
 		if event.modifiers.shift || event.modifiers.secondary(cx) {
 			return;
 		}
-		let paths = if self.has_multiple() && self.selection.contains(&row) {
+		let paths = if acts_on_selection(row, &self.selection) {
 			self.selection_paths()
 		} else if matches!(row, Row::Track(..)) {
 			self.paths(row)
@@ -1473,6 +1474,20 @@ impl LibraryPanel {
 		});
 	}
 
+	/// The "+" button on row `index`: add its tracks to the end of the current playlist. On one
+	/// of several highlighted rows, that adds every highlighted row's tracks.
+	fn press_add_button(&mut self, index: usize, cx: &mut Context<Self>) {
+		let Some(&row) = self.rows.get(index) else {
+			return;
+		};
+		if acts_on_selection(row, &self.selection) {
+			self.append_selection(cx);
+		} else {
+			self.append(index, cx);
+		}
+	}
+
+	/// Add row `index`'s tracks to the end of the current playlist.
 	fn append(&mut self, index: usize, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;
@@ -1504,6 +1519,11 @@ impl LibraryPanel {
 			.map(|(i, row)| {
 				let selected = self.selected == Some(i);
 				let highlighted = self.selection.contains(&row);
+				let add_tooltip = if acts_on_selection(row, &self.selection) {
+					"Add selected to current playlist"
+				} else {
+					"Add to current playlist"
+				};
 				let (indent, chevron, label, detail, year): (
 					f32,
 					Option<bool>,
@@ -1694,14 +1714,14 @@ impl LibraryPanel {
 									.icon(IconName::Plus)
 									.ghost()
 									.xsmall()
-									.tooltip("Add to current playlist")
+									.tooltip(add_tooltip)
 									// Pressing the button shouldn't also pick up the track.
 									.on_mouse_down(MouseButton::Left, |_, _, cx| {
 										cx.stop_propagation()
 									})
 									.on_click(cx.listener(move |this, _, _, cx| {
 										cx.stop_propagation();
-										this.append(i, cx);
+										this.press_add_button(i, cx);
 									})),
 							),
 					)
@@ -2204,6 +2224,12 @@ fn is_covered(row: Row, selection: &HashSet<Row>) -> bool {
 		}
 }
 
+/// Whether using `row` (dragging it, or pressing its "+" button) works on every highlighted row
+/// instead of just this one: when it is one of several highlighted rows.
+fn acts_on_selection(row: Row, selection: &HashSet<Row>) -> bool {
+	selection.len() > 1 && selection.contains(&row)
+}
+
 /// The rows whose tracks the highlighted rows stand for, in list order. Each highlighted row
 /// counts as what it shows: an open artist or album as the rows shown under it (so with a
 /// filter, only the matching albums and tracks), a closed one as everything inside it. Only
@@ -2368,6 +2394,25 @@ mod tests {
 
 	fn picked(rows: &[Row]) -> HashSet<Row> {
 		rows.iter().copied().collect()
+	}
+
+	#[test]
+	fn only_a_row_among_several_picked_ones_acts_on_them_all() {
+		let (first, second, other) = (Row::Album(0, 0), Row::Album(1, 0), Row::Album(2, 0));
+		let several = picked(&[first, second]);
+		assert!(acts_on_selection(first, &several));
+		assert!(acts_on_selection(second, &several));
+		assert!(!acts_on_selection(other, &several), "not picked");
+		assert!(!acts_on_selection(first, &picked(&[first])), "picked alone");
+	}
+
+	#[test]
+	fn several_picked_albums_are_all_included_in_list_order() {
+		let rows = [Row::Album(0, 0), Row::Album(0, 1), Row::Album(1, 0)];
+		assert_eq!(
+			selection_leaves(&rows, &picked(&[Row::Album(1, 0), Row::Album(0, 0)])),
+			[Row::Album(0, 0), Row::Album(1, 0)]
+		);
 	}
 
 	#[test]
