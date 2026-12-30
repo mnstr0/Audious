@@ -1039,9 +1039,9 @@ impl AppState {
 		self.send_setting_changes(&before);
 	}
 
-	/// Switch bit-perfect mode on (every effect and ReplayGain off, remembering which were on)
-	/// or off (those effects back on), and tell the engine. Returns `true` if the mode is now
-	/// on.
+	/// Switch bit-perfect mode on (ReplayGain and every effect but skip silence off, remembering
+	/// which were on) or off (those effects back on), and tell the engine. Returns `true` if the
+	/// mode is now on.
 	pub fn toggle_bit_perfect(&mut self) -> bool {
 		if self.settings.bit_perfect_mode() {
 			self.update_settings(|settings| settings.leave_bit_perfect());
@@ -2747,6 +2747,9 @@ pub(crate) mod tests {
 		state.update_settings(|settings| settings.mono = false);
 		state.toggle_bit_perfect();
 		state.update_settings(|settings| settings.crossfade_seconds = 3);
+		assert!(state.settings.bit_perfect_mode());
+		// Neither does skip silence, which leaves the samples that play untouched.
+		state.update_settings(|settings| settings.skip_silence = true);
 		assert!(state.settings.bit_perfect_mode());
 	}
 

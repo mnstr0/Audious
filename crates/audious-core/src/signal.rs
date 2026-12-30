@@ -40,7 +40,8 @@ pub struct SignalPath {
 	/// it to `false`; the engine fills it in, since only it knows the ReplayGain settings.
 	pub replay_gain: bool,
 	/// Skip silence is on, so the quiet start and end of the track may be left out. What does play
-	/// is untouched. `new` sets it to `false`; the engine fills it in.
+	/// is untouched, so this doesn't count as a change and isn't in the label; the GUI lists it in
+	/// the audio details. `new` sets it to `false`; the engine fills it in.
 	pub skip_silence: bool,
 	/// The equalizer is changing the sound, so every sample is filtered. `new` sets it to
 	/// `false`; the engine fills it in, since only it knows the equalizer settings.
@@ -121,7 +122,8 @@ impl SignalPath {
 
 	/// True if the player itself changes nothing: the decoded samples are handed to the output
 	/// exactly as they came out of the decoder, and the sound card wasn't found running with
-	/// other settings than the ones asked for.
+	/// other settings than the ones asked for. Skip silence may leave out the quiet ends of the
+	/// track, but every sample that plays is still untouched, so it doesn't count.
 	pub fn is_unaltered(&self) -> bool {
 		!self.dsd_source
 			&& !self.damaged
@@ -130,7 +132,6 @@ impl SignalPath {
 			&& self.dropped_channels.is_none()
 			&& !self.volume_scaled
 			&& !self.replay_gain
-			&& !self.skip_silence
 			&& !self.equalizer
 			&& !self.extra_stereo
 			&& !self.mono
@@ -191,7 +192,6 @@ impl SignalPath {
 	/// applied. The crossfade isn't among them: while it lasts, it is the whole label.
 	fn effect_names(&self) -> Vec<&'static str> {
 		[
-			(self.skip_silence, "skip silence"),
 			(self.equalizer, "equalizer"),
 			(self.extra_stereo, "extra stereo"),
 			(self.mono, "mono"),
@@ -207,7 +207,6 @@ impl SignalPath {
 	fn without_effects(&self) -> Self {
 		Self {
 			replay_gain: false,
-			skip_silence: false,
 			equalizer: false,
 			extra_stereo: false,
 			mono: false,
@@ -610,7 +609,6 @@ mod tests {
 			"mono",
 			"background music",
 			"limiter",
-			"skip silence",
 		];
 		for base in bases {
 			// Each bit of `combination` switches one effect on or off.
@@ -623,7 +621,6 @@ mod tests {
 					mono: on(3),
 					background_music: on(4),
 					limiter: on(5),
-					skip_silence: on(6),
 					..base
 				};
 				let fading = SignalPath {
@@ -647,14 +644,14 @@ mod tests {
 		}
 	}
 
-	/// Skip silence leaves out quiet fade-ins and fade-outs that are part of the recording.
+	/// Skip silence only leaves out the quiet ends: the samples that play are untouched.
 	#[test]
-	fn skip_silence_is_not_bit_perfect() {
+	fn skip_silence_is_still_bit_perfect() {
 		let mut path = exclusive_path(16, 2, SampleFormat::I32, 2);
 		path.skip_silence = true;
-		assert!(!path.is_unaltered());
-		assert!(!path.is_bit_perfect());
-		assert_eq!(path.to_string(), "skip silence · otherwise bit-perfect");
+		assert!(path.is_unaltered());
+		assert!(path.is_bit_perfect());
+		assert_eq!(path.to_string(), "bit-perfect");
 	}
 
 	#[test]

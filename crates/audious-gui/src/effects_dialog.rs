@@ -105,8 +105,9 @@ fn body(
 					state,
 					"Skip silence",
 					"Skips the quiet stretch at the start and end of each track, so there is no \
-					 dead air between songs. Quiet passages inside a track are kept. Playback \
-					 isn't bit-perfect while this is on: a soft fade-in or fade-out can be cut short.",
+					 dead air between songs. Quiet passages inside a track are kept. The rest \
+					 of the track is untouched, so this stays on in bit-perfect mode. A soft \
+					 fade-in or fade-out can be cut short.",
 					|settings| settings.skip_silence,
 					|settings, on| settings.skip_silence = on,
 				))

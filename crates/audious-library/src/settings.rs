@@ -287,6 +287,8 @@ pub struct BitPerfectRestore {
 	#[serde(alias = "soft_clipping")]
 	pub limiter: bool,
 	pub crossfade: bool,
+	/// Bit-perfect mode leaves skip silence alone, so this is only ever true in settings saved by
+	/// a version that did switch it off.
 	pub skip_silence: bool,
 }
 
@@ -1016,8 +1018,9 @@ impl Settings {
 		self.bit_perfect_restore.is_some()
 	}
 
-	/// True if ReplayGain or any effect that changes or leaves out samples is switched on, so
-	/// playback can't be bit-perfect.
+	/// True if ReplayGain or any effect that changes the samples is switched on, so playback
+	/// can't be bit-perfect. Skip silence isn't counted: it only trims the quiet ends and
+	/// leaves the samples that play untouched.
 	pub fn has_sample_changing_effects(&self) -> bool {
 		self.replay_gain != ReplayGain::Off
 			|| self.equalizer
@@ -1026,10 +1029,10 @@ impl Settings {
 			|| self.background_music
 			|| self.limiter
 			|| self.crossfade
-			|| self.skip_silence
 	}
 
 	/// Turn on bit-perfect mode: remember which effects are on, then switch them all off.
+	/// Skip silence stays as it is (see [`Settings::has_sample_changing_effects`]).
 	/// Does nothing if the mode is already on, so the remembered effects aren't lost.
 	pub fn enter_bit_perfect(&mut self) {
 		if self.bit_perfect_mode() {
@@ -1043,7 +1046,7 @@ impl Settings {
 			background_music: self.background_music,
 			limiter: self.limiter,
 			crossfade: self.crossfade,
-			skip_silence: self.skip_silence,
+			skip_silence: false,
 		});
 		self.replay_gain = ReplayGain::Off;
 		self.equalizer = false;
@@ -1052,7 +1055,6 @@ impl Settings {
 		self.background_music = false;
 		self.limiter = false;
 		self.crossfade = false;
-		self.skip_silence = false;
 	}
 
 	/// Turn off bit-perfect mode and switch back on the effects it turned off. Does nothing if
@@ -1070,7 +1072,7 @@ impl Settings {
 		self.background_music = restore.background_music;
 		self.limiter = restore.limiter;
 		self.crossfade = restore.crossfade;
-		// Older versions left skip silence on in this mode, and remembered nothing about it.
+		// Only set if an older version switched skip silence off (see `BitPerfectRestore`).
 		self.skip_silence |= restore.skip_silence;
 	}
 
@@ -1938,23 +1940,23 @@ mod tests {
 	}
 
 	#[test]
-	fn bit_perfect_mode_turns_every_effect_off() {
+	fn bit_perfect_mode_turns_every_effect_off_but_skip_silence() {
 		let mut s = settings_with_effects();
 		assert!(s.has_sample_changing_effects());
 		s.enter_bit_perfect();
 		assert!(s.bit_perfect_mode());
 		assert!(!s.has_sample_changing_effects());
 		assert_eq!(s.replay_gain, ReplayGain::Off);
-		assert!(!s.skip_silence);
+		assert!(s.skip_silence, "skip silence stays on");
 		// The effects' details are left alone.
 		assert_eq!(s.equalizer_gains_db, vec![3.0, 1.0]);
 		assert_eq!(s.crossfade_seconds, 9);
 	}
 
-	/// Settings saved in bit-perfect mode by a version that left skip silence on.
+	/// Settings saved in bit-perfect mode by a version that switched skip silence off.
 	#[test]
-	fn leaving_an_older_bit_perfect_mode_keeps_skip_silence() {
-		let text = r#"{"skip_silence": true, "bit_perfect_restore": {"equalizer": true}}"#;
+	fn leaving_an_older_bit_perfect_mode_brings_skip_silence_back() {
+		let text = r#"{"bit_perfect_restore": {"skip_silence": true, "equalizer": true}}"#;
 		let mut s: Settings = serde_json::from_str(text).expect("settings");
 		s.leave_bit_perfect();
 		assert!(s.skip_silence);
