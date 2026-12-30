@@ -54,6 +54,9 @@ pub struct Settings {
 	/// Settings sidebar) open and reachable with the keyboard. Modelled on Zed's "Accessible
 	/// Mode". Off by default.
 	pub accessible_mode: bool,
+	/// Stop decorative movement in the interface: fades, pulsing icons and sliding text. The
+	/// visualizers keep moving. Off by default.
+	pub reduce_motion: bool,
 	pub repeat: Repeat,
 	/// How many recently played tracks the history keeps.
 	pub history_limit: usize,
@@ -774,6 +777,7 @@ impl Default for Settings {
 			shuffle: false,
 			true_shuffle: false,
 			accessible_mode: false,
+			reduce_motion: false,
 			repeat: Repeat::Off,
 			history_limit: crate::history::DEFAULT_HISTORY_LIMIT,
 			replay_gain: ReplayGain::Off,
@@ -1228,6 +1232,15 @@ mod tests {
 		assert!(!older.accessible_mode);
 		let on: Settings = serde_json::from_str(r#"{"accessible_mode": true}"#).unwrap();
 		assert!(on.accessible_mode);
+	}
+
+	#[test]
+	fn reduce_motion_is_off_by_default_and_in_older_files() {
+		assert!(!Settings::default().reduce_motion);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(!older.reduce_motion);
+		let on: Settings = serde_json::from_str(r#"{"reduce_motion": true}"#).unwrap();
+		assert!(on.reduce_motion);
 	}
 
 	#[test]

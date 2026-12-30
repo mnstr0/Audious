@@ -174,30 +174,36 @@ impl Overlay {
 		let bounds = target_bounds(name, cx)?;
 		let padding = px(SPOTLIGHT_PADDING);
 		let color = theme.primary;
+		let ring = div()
+			.w(bounds.size.width + padding * 2.)
+			.h(bounds.size.height + padding * 2.)
+			.border_2()
+			.border_color(color)
+			.corners_md(theme)
+			.shadow(vec![BoxShadow {
+				color: color.opacity(0.6),
+				offset: point(px(0.), px(0.)),
+				blur_radius: px(10.),
+				spread_radius: px(1.),
+				inset: false,
+			}]);
+		// With "Reduce motion" on, the ring shows steadily until `spotlight` clears it: GPUI then
+		// skips to the end of each animation, where the ring would be invisible.
+		let ring = if cx.reduce_motion() {
+			ring.into_any_element()
+		} else {
+			ring.with_animation(
+				("spotlight", self.spotlights_shown),
+				Animation::new(SPOTLIGHT_DURATION),
+				|ring, progress| ring.opacity(spotlight_opacity(progress)),
+			)
+			.into_any_element()
+		};
 		Some(
 			anchored()
 				.position(point(bounds.origin.x - padding, bounds.origin.y - padding))
 				.position_mode(AnchoredPositionMode::Window)
-				.child(
-					div()
-						.w(bounds.size.width + padding * 2.)
-						.h(bounds.size.height + padding * 2.)
-						.border_2()
-						.border_color(color)
-						.corners_md(theme)
-						.shadow(vec![BoxShadow {
-							color: color.opacity(0.6),
-							offset: point(px(0.), px(0.)),
-							blur_radius: px(10.),
-							spread_radius: px(1.),
-							inset: false,
-						}])
-						.with_animation(
-							("spotlight", self.spotlights_shown),
-							Animation::new(SPOTLIGHT_DURATION),
-							|ring, progress| ring.opacity(spotlight_opacity(progress)),
-						),
-				)
+				.child(ring)
 				.into_any_element(),
 		)
 	}

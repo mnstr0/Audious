@@ -128,8 +128,9 @@ impl Element for Marquee {
 	) {
 		let width = window.layout_bounds(*child).size.width;
 		let overflow = width - bounds.size.width;
-		if overflow <= px(0.) {
-			// It fits: no sliding, and no copy to draw.
+		if overflow <= px(0.) || cx.reduce_motion() {
+			// It fits, or Settings → Accessibility → Reduce motion is on: no sliding, and no
+			// copy to draw.
 			self.copy = None;
 			self.child.prepaint(window, cx);
 			return;

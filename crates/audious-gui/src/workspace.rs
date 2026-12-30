@@ -848,6 +848,9 @@ impl Workspace {
 		})
 		.detach();
 
+		let reduce_motion = state.read(cx).settings.reduce_motion;
+		cx.set_reduce_motion(reduce_motion);
+
 		let initial_volume = state.read(cx).settings.volume;
 		let volume = cx.new(|_| {
 			SliderState::new()
@@ -880,6 +883,9 @@ impl Workspace {
 
 		// Keep the sliders in step with playback (unless the user is dragging).
 		cx.observe_in(&state, window, |this, state, window, cx| {
+			// GPUI redraws the windows if this changed, and does nothing otherwise.
+			let reduce_motion = state.read(cx).settings.reduce_motion;
+			cx.set_reduce_motion(reduce_motion);
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
 			// A new track brings the full-screen visualizer's card back.

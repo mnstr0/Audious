@@ -1999,7 +1999,8 @@ fn accessibility_page(ctx: &Ctx) -> SettingPage {
 	SettingPage::new("Accessibility").group(
 		SettingGroup::new()
 			.title("General")
-			.item(accessible_mode_item(ctx)),
+			.item(accessible_mode_item(ctx))
+			.item(reduce_motion_item(ctx)),
 	)
 }
 
@@ -2017,6 +2018,22 @@ fn accessible_mode_item(ctx: &Ctx) -> SettingItem {
 		"Keeps parts of the interface that normally fold away open and reachable with the \
 		 keyboard. For now this keeps every section of the Settings sidebar open. Screen \
 		 readers can't read Audious yet.",
+	)
+}
+
+/// The "Reduce motion" switch. The workspace passes it on to GPUI (see `Workspace::new`).
+fn reduce_motion_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Reduce motion",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.reduce_motion,
+			move |on, cx| update_state(&write, cx, |s| s.settings.reduce_motion = on),
+		),
+	)
+	.description(
+		"Stops icons pulsing, colors fading and long names sliding, so names that don't fit \
+		 stay cut off. The visualizer keeps moving; hide it if it bothers you.",
 	)
 }
 
