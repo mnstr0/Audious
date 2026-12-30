@@ -40,7 +40,7 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 - **Retro interface:** switch it on in Settings → Appearance to draw the whole app like an old screen, with monospaced text, square corners, pixel icons and a spectrum made of blocks. It works with every theme, or in one color on black, lightly tinted by the cover if you like: amber, green, cyan, blue, indigo, violet, pink, red or white
 - Built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, or [your own](#configuration-and-data)
 - **Portrait mode:** a window taller than it is wide stacks visualizer, playlist and now-playing strip, so the playlist keeps its full width
-- **Miniplayer:** a small square of release art; the track details, seek bar and buttons fade in when you move the mouse over it (`Ctrl+Shift+M`, or double-click the now-playing cover)
+- **Miniplayer:** a small square of release art; the track details, seek bar and buttons fade in when you move the mouse over it (`Ctrl+Shift+M`, or double-click the now-playing cover). On KDE Plasma it stays above other windows
 - Fully keyboard-navigable, with no clashes with KDE Plasma's shortcuts ([Keyboard shortcuts](#keyboard-shortcuts))
 - KDE Plasma media controls and media keys via MPRIS (Linux); Windows' own media controls and media keys (not tried on a real computer yet)
 - A desktop notification with the cover and Pause / Next buttons when the track changes (can be turned off; on macOS it needs `Audious.app`)

@@ -50,6 +50,8 @@ use crate::effects_dialog;
 use crate::equalizer_dialog;
 use crate::format;
 use crate::full_visualizer::{self, CardClock, CardDetails};
+#[cfg(target_os = "linux")]
+use crate::keep_above::KeepAbove;
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::{LibraryPanel, PlaylistCreated, TrackPressed};
@@ -777,6 +779,9 @@ pub struct Workspace {
 	mini_fade: Fader,
 	/// Whether the mouse was pressed on the miniplayer's cover, so moving it moves the window.
 	mini_press: bool,
+	/// Keeps the window above others while the miniplayer is shown.
+	#[cfg(target_os = "linux")]
+	keep_above: KeepAbove,
 	/// The size the window should take but may not have yet.
 	wanted_size: Option<WantedSize>,
 	/// Counts down to checking the size after a resize; each resize replaces it.
@@ -992,6 +997,8 @@ impl Workspace {
 			mini_side: mini_player::DEFAULT_SIDE,
 			mini_fade: Fader::default(),
 			mini_press: false,
+			#[cfg(target_os = "linux")]
+			keep_above: KeepAbove::start(cx),
 			wanted_size: None,
 			settle_timer: None,
 			output_menu: None,
@@ -3197,6 +3204,7 @@ impl Workspace {
 		self.full_visualizer = Some(FullScreenVisualizer {
 			window_was_full_screen,
 		});
+		self.update_keep_above();
 		// Show the now-playing card again from the start.
 		self.card.show(Instant::now());
 		self.start_pointer_countdown(cx);
@@ -3209,6 +3217,7 @@ impl Workspace {
 		let Some(full) = self.full_visualizer.take() else {
 			return;
 		};
+		self.update_keep_above();
 		if !full.window_was_full_screen && window.is_fullscreen() {
 			window.toggle_fullscreen();
 		}
@@ -3253,6 +3262,7 @@ impl Workspace {
 				None => full_screen,
 			},
 		});
+		self.update_keep_above();
 		if full_screen {
 			window.toggle_fullscreen();
 		}
@@ -3273,6 +3283,7 @@ impl Workspace {
 		let Some(mini) = self.mini.take() else {
 			return;
 		};
+		self.update_keep_above();
 		if window_is_free(window) && (mini.was_maximized || mini.was_full_screen) {
 			// It fills the screen again now; the old size is for when it is restored.
 			self.wanted_size = Some(WantedSize {
@@ -3303,6 +3314,14 @@ impl Workspace {
 			window.focus(&self.playlist.focus_handle(cx), cx);
 		}
 		cx.notify();
+	}
+
+	/// Keep the window above others while the miniplayer is what it shows (KDE Plasma only).
+	/// Not while the full-screen visualizer covers it: that would hide every other window.
+	fn update_keep_above(&mut self) {
+		#[cfg(target_os = "linux")]
+		self.keep_above
+			.set(self.mini.is_some() && self.full_visualizer.is_none());
 	}
 
 	/// Resize the window to `size` (shadow included), now or as soon as it can be resized.

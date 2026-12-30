@@ -42,6 +42,9 @@ mod effects_dialog;
 mod equalizer_dialog;
 mod format;
 mod full_visualizer;
+// Keeps the miniplayer above other windows by asking KWin, KDE Plasma's window manager.
+#[cfg(target_os = "linux")]
+mod keep_above;
 mod keybinds_dialog;
 mod lava_lamp;
 mod layout;
