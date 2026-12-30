@@ -227,7 +227,7 @@ pub enum Event {
 		path: SignalPath,
 	},
 	/// The signal path of the playing track changed (volume moved to or away from 100%, or
-	/// ReplayGain, the equalizer or background music was turned on or off).
+	/// ReplayGain or an effect was turned on or off), or the file turned out to be damaged.
 	PathChanged(SignalPath),
 	Position {
 		position: Duration,
@@ -494,6 +494,8 @@ struct Boundary {
 	/// Output frames after `frame` during which the previous track's tail is mixed in. `0`
 	/// when the track doesn't start with a crossfade.
 	crossfade_frames: u64,
+	/// Part of the track couldn't be read and was left out.
+	damaged: bool,
 }
 
 /// The track currently coming out of the speakers.
@@ -505,6 +507,8 @@ struct Audible {
 	base_pos: Duration,
 	/// While a crossfade into this track is being heard: the output frame where it ends.
 	crossfade_until: Option<u64>,
+	/// Part of the track couldn't be read and was left out.
+	damaged: bool,
 }
 
 struct Engine {
@@ -1004,12 +1008,12 @@ impl Engine {
 			Command::Seek(pos) => self.seek(pos),
 			Command::SetVolume(v) => self.set_volume(v),
 			Command::SetMeasuredGains(gains) => self.measured_gains = gains,
-			Command::SetSkipSilence(on) => {
-				self.config.skip_silence = on;
-				if let Some(d) = self.decoding.as_mut() {
+			Command::SetSkipSilence(on) => self.changing_path(|e| {
+				e.config.skip_silence = on;
+				if let Some(d) = e.decoding.as_mut() {
 					d.silence.set_enabled(on);
 				}
-			}
+			}),
 			Command::SetCrossfade(fade) => {
 				self.config.crossfade = fade;
 				if let Some(d) = self.decoding.as_mut() {
@@ -1199,6 +1203,7 @@ impl Engine {
 		);
 		path.dsd_source = info.dsd;
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
+		path.skip_silence = self.config.skip_silence;
 		path.equalizer = self.config.equalizer.alters_audio();
 		path.mono = self.config.mono && sink.output.format.channels == 2;
 		// Mono leaves nothing for extra stereo to widen, so it isn't applied (or reported) then.
@@ -1238,6 +1243,7 @@ impl Engine {
 		let audible = self.audible.as_ref()?;
 		let mut path = self.signal_path(&audible.info)?;
 		path.crossfade = audible.crossfade_until.is_some();
+		path.damaged = audible.damaged;
 		Some(path)
 	}
 
@@ -1365,6 +1371,7 @@ impl Engine {
 			info: dec.info().clone(),
 			base_pos,
 			crossfade_frames: 0,
+			damaged: false,
 		});
 		self.decoding = Some(self.new_decoding(id, index, dec, base_pos));
 	}
@@ -1409,6 +1416,7 @@ impl Engine {
 						info: d.dec.info().clone(),
 						base_pos: pos,
 						crossfade_frames: 0,
+						damaged: false,
 					});
 				}
 			}
@@ -1629,6 +1637,29 @@ impl Engine {
 		} else if let Some(a) = self.audible.as_mut().filter(|a| a.id == id) {
 			a.base_pos += skipped;
 		}
+	}
+
+	/// Part of track `id` couldn't be read and was left out: note it for the signal path and tell
+	/// the user, once per track. This runs when the track is decoded, so up to a buffer's length
+	/// (about half a second) before the gap is heard.
+	fn mark_damaged(&mut self, id: u64) {
+		let before = self.audible_path();
+		let (damaged, info) = if let Some(b) = self.boundaries.iter_mut().find(|b| b.id == id) {
+			(&mut b.damaged, &b.info)
+		} else if let Some(a) = self.audible.as_mut().filter(|a| a.id == id) {
+			(&mut a.damaged, &a.info)
+		} else {
+			return;
+		};
+		if std::mem::replace(damaged, true) {
+			return; // already told
+		}
+		let path = info.path.clone();
+		self.emit_error(
+			Some(path),
+			"this file is damaged, so parts of it are left out",
+		);
+		self.emit_if_path_changed(before);
 	}
 
 	/// Open the output for `spec`. If the system no longer knows the device we looked up
@@ -2194,6 +2225,7 @@ impl Engine {
 					}
 					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
 					let rate = d.dec.info().spec.sample_rate;
+					let damaged = d.dec.is_damaged();
 					apply_gain(&mut self.stage, ch, &mut d.gain);
 					// Mix in the previous track's tail, then hold back this track's own.
 					if let Some(fade) = self.fade.as_mut() {
@@ -2215,12 +2247,22 @@ impl Engine {
 					// `pending` was empty before this chunk, so all of it is new.
 					self.apply_output_effects(0);
 					self.skip_start(id, skipped, rate);
+					if damaged {
+						self.mark_damaged(id);
+					}
 					if let Err(e) = res {
 						self.emit_error(None, e);
 						self.finish_decoder();
 					}
 				}
-				Ok(None) => self.finish_decoder(),
+				Ok(None) => {
+					// Only at the end does it show that the end of the file is missing.
+					let (id, damaged) = (d.id, d.dec.is_damaged());
+					if damaged {
+						self.mark_damaged(id);
+					}
+					self.finish_decoder();
+				}
 				Err(e) => {
 					let path = d.dec.info().path.clone();
 					self.emit_file_error(path, e);
@@ -2321,6 +2363,7 @@ impl Engine {
 				&& let Some(mut path) = self.signal_path(&b.info)
 			{
 				path.crossfade = b.crossfade_frames > 0;
+				path.damaged = b.damaged;
 				self.emit(Event::TrackStarted {
 					index,
 					info: Box::new(b.info.clone()),
@@ -2335,6 +2378,7 @@ impl Engine {
 				start_frame: b.frame,
 				base_pos: b.base_pos,
 				crossfade_until: (b.crossfade_frames > 0).then(|| b.frame + b.crossfade_frames),
+				damaged: b.damaged,
 			});
 			self.last_position = Instant::now() - POSITION_INTERVAL;
 		}
@@ -2965,6 +3009,42 @@ mod tests {
 		run_until(&mut engine, "playing again", bit_perfect);
 		assert_eq!(errors(&received).len(), 1, "only the loss was reported");
 		let _ = std::fs::remove_file(silence);
+	}
+
+	/// A damaged file is reported once, and its signal path says so from then on.
+	#[test]
+	#[cfg(target_os = "linux")] // uses the helpers above
+	#[ignore = "needs an audio output device"]
+	fn a_damaged_file_is_reported_once() {
+		let whole = std::fs::read(test_file("flac_16_44k.flac")).expect("read");
+		let length = whole.len();
+		let mut broken = whole.clone();
+		for at in [length / 4, length / 2] {
+			broken[at] ^= 0xFF;
+		}
+		check_damage_is_reported_once(&broken);
+		// The end is missing, which only shows once everything before it is decoded.
+		check_damage_is_reported_once(&whole[..length / 2]);
+	}
+
+	#[cfg(target_os = "linux")]
+	fn check_damage_is_reported_once(bytes: &[u8]) {
+		let path =
+			std::env::temp_dir().join(format!("audious-damaged-{}.flac", std::process::id()));
+		std::fs::write(&path, bytes).expect("write the test file");
+
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![path.clone()],
+			start: 0,
+			position: None,
+		});
+		run_until(&mut engine, "all decoded", |e| {
+			e.audible.is_some() && e.decoding.is_none()
+		});
+		std::fs::remove_file(&path).expect("remove the test file");
+		assert!(engine.audible_path().expect("playing").damaged);
+		assert_eq!(errors(&events).len(), 1);
 	}
 
 	/// Write a 16-bit 44.1 kHz stereo WAV file of `seconds` of silence.

@@ -1,19 +1,22 @@
 //! File probing and decoding to interleaved `f32`, built on symphonia.
 
 use std::fs::File;
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_ALAC, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{
 	AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
 };
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::{
-	FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_OGG,
+	FORMAT_ID_FLAC, FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_OGG,
 };
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType};
+use symphonia::core::formats::{
+	FormatOptions, FormatReader, SeekMode, SeekTo, SeekedTo, Track, TrackType,
+};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
@@ -95,6 +98,12 @@ pub struct Decoder {
 	pending: bool,
 	/// After a seek, decoded audio before this timestamp is discarded for sample-accurate seeking.
 	skip_until: Option<Timestamp>,
+	/// The time stamp the next packet should have, to notice when some are missing. `None` when
+	/// that isn't known (after a seek, at the start of a FLAC file, or if the clock doesn't count
+	/// single frames).
+	expected_ts: Option<Timestamp>,
+	/// See [`Decoder::is_damaged`].
+	damaged: bool,
 }
 
 impl Decoder {
@@ -141,7 +150,8 @@ impl Decoder {
 		let spec = StreamSpec {
 			sample_rate: params.sample_rate.unwrap_or(0),
 			channels: channel_count(params),
-			bits_per_sample: params.bits_per_sample,
+			bits_per_sample: bits_per_sample(params),
+			float: float_bits(params.codec).is_some(),
 		};
 		let lossless = is_lossless(params.codec);
 		let dsd = params.codec == formats::samples::CODEC_ID_DSD;
@@ -152,6 +162,8 @@ impl Decoder {
 
 		let mut this = Decoder {
 			skip_until: stream.starts_with_padding.then_some(stream.start),
+			expected_ts: stream.first_ts(),
+			damaged: false,
 			stream,
 			chain,
 			info: TrackInfo {
@@ -181,7 +193,7 @@ impl Decoder {
 		if this.decode_next()? {
 			this.pending = true;
 		}
-		// Some containers (e.g. ALAC in MP4) only expose the bit depth via the decoder.
+		// Some formats only give the bit depth once the decoder knows it.
 		if this.info.spec.bits_per_sample.is_none() {
 			this.info.spec.bits_per_sample = this.stream.decoder.codec_params().bits_per_sample;
 		}
@@ -196,6 +208,13 @@ impl Decoder {
 
 	pub fn info(&self) -> &TrackInfo {
 		&self.info
+	}
+
+	/// Whether part of a lossless file turned out to be unreadable and was left out, so what has
+	/// been decoded is no longer exactly what was recorded. Always false for lossy files, where a
+	/// packet that can't be decoded is normal after a seek.
+	pub fn is_damaged(&self) -> bool {
+		self.damaged
 	}
 
 	/// Fill in ReplayGain values the file's tags lack from `measured` (see
@@ -241,22 +260,31 @@ impl Decoder {
 			reachable
 		};
 		let time = reachable + stream.start_time();
-		let time = Time::try_from_secs_f64(time.as_secs_f64()).unwrap_or(Time::ZERO);
-		let seeked = stream
-			.reader
-			.seek(
-				SeekMode::Accurate,
-				SeekTo::Time {
-					time,
-					track_id: Some(stream.track_id),
-				},
-			)
-			.map_err(|e| Error::read(&self.info.path, e))?;
+		let path = &self.info.path;
+		let mut seeked = stream.seek(time).map_err(|e| Error::read(path, e))?;
+		let required = seeked.required_ts;
+		// Symphonia's Matroska reader often lands on the packet after the right one. Try again from
+		// a little earlier, and skip the rest while decoding.
+		for step_back in SEEK_STEPS_BACK {
+			if seeked.actual_ts <= required || time.is_zero() {
+				break;
+			}
+			// The Matroska reader would find the packet it has ready again, so take that out.
+			if stream.reader.next_packet().is_err() {
+				break;
+			}
+			seeked = stream
+				.seek(time.saturating_sub(step_back))
+				.map_err(|e| Error::read(path, e))?;
+		}
 		stream.decoder.reset();
 		self.pending = false;
+		self.expected_ts = None;
 		// The reader lands on the packet containing the target; trim up to it while decoding.
-		let target = seeked.required_ts.max(stream.start);
+		let target = required.max(stream.start);
 		let target = target.saturating_add(stream.ticks(wanted - reachable));
+		// If it still landed too late, playback starts there.
+		let target = target.max(seeked.actual_ts);
 		self.skip_until = Some(target);
 		Ok(self.stream.position_of(target).unwrap_or(pos))
 	}
@@ -270,6 +298,7 @@ impl Decoder {
 		stream.position = chain.links[link].position;
 		chain.current = link;
 		self.skip_until = stream.starts_with_padding.then_some(stream.start);
+		self.expected_ts = stream.first_ts();
 		self.stream = stream;
 		Ok(())
 	}
@@ -293,12 +322,14 @@ impl Decoder {
 				Ok(Some(p)) => p,
 				// The end, or where another recording starts that isn't in `chain`.
 				Ok(None) | Err(SymError::ResetRequired) => {
+					self.check_end();
 					if self.open_next_link()? {
 						continue;
 					}
 					return Ok(false);
 				}
 				Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+					self.check_end();
 					if self.open_next_link()? {
 						continue;
 					}
@@ -310,19 +341,41 @@ impl Decoder {
 				continue;
 			}
 			let mut pts = packet.pts;
+			// Symphonia's FLAC reader drops frames with a wrong checksum without a word. All
+			// that shows is a jump in the time stamps.
+			if self.expected_ts.is_some_and(|expected| pts > expected) {
+				log::warn!("{}: audio is missing", self.info.path.display());
+				self.damaged |= self.info.lossless;
+			}
+			self.expected_ts = self
+				.stream
+				.counts_frames()
+				.then(|| pts.saturating_add(packet.dur));
 			let decoded = match self.stream.decoder.decode(&packet) {
 				Ok(d) => d,
 				// Corrupt packet: skip it and keep going.
 				Err(SymError::DecodeError(e)) => {
 					log::warn!("skipping undecodable packet: {e}");
+					self.damaged |= self.info.lossless;
 					continue;
 				}
 				Err(SymError::IoError(e)) => {
 					log::warn!("skipping packet after IO error: {e}");
+					self.damaged |= self.info.lossless;
 					continue;
 				}
 				Err(e) => return Err(e.into()),
 			};
+			// A PCM file that was cut off ends in a packet with less audio than it should have. If
+			// the file doesn't give its length, that is normal.
+			if self.expected_ts.is_some()
+				&& self.stream.num_frames.is_some()
+				&& is_linear_pcm(self.stream.params.codec)
+				&& (decoded.frames() as u64) < packet.dur.get()
+			{
+				log::warn!("{}: the end is missing", self.info.path.display());
+				self.damaged = true;
+			}
 			if decoded.frames() == 0 {
 				continue;
 			}
@@ -349,6 +402,18 @@ impl Decoder {
 
 			self.buf_pos = self.stream.position_of(pts);
 			return Ok(true);
+		}
+	}
+
+	/// At the end of a stream: note if it stopped before the length its header gives, because the
+	/// file was cut off or its last frames were unreadable.
+	fn check_end(&mut self) {
+		let Some((reached, frames)) = self.expected_ts.zip(self.stream.num_frames) else {
+			return;
+		};
+		if reached < self.stream.start.saturating_add(frames.into()) {
+			log::warn!("{}: the end is missing", self.info.path.display());
+			self.damaged |= self.info.lossless;
 		}
 	}
 
@@ -455,6 +520,20 @@ impl Stream {
 		})
 	}
 
+	/// Whether the stream's clock goes up by one for every frame. Some containers (Matroska)
+	/// round to milliseconds, so their time stamps never quite add up.
+	fn counts_frames(&self) -> bool {
+		let per_frame = self.params.sample_rate.and_then(TimeBase::try_from_recip);
+		per_frame.is_some() && per_frame == self.time_base
+	}
+
+	/// The time stamp the first packet should have, if that is known. A FLAC file cut out of a
+	/// longer one without encoding it again keeps its old time stamps, so there it can be any.
+	fn first_ts(&self) -> Option<Timestamp> {
+		let is_flac = self.reader.format_info().format == FORMAT_ID_FLAC;
+		(self.counts_frames() && !is_flac).then_some(self.start)
+	}
+
 	fn duration(&self) -> Option<Duration> {
 		match (
 			self.ticks,
@@ -466,6 +545,18 @@ impl Stream {
 			(_, _, Some(n), Some(rate)) => Some(Duration::from_secs_f64(n as f64 / rate as f64)),
 			_ => None,
 		}
+	}
+
+	/// Go to the packet that holds what the stream's clock calls `time`.
+	fn seek(&mut self, time: Duration) -> symphonia::core::errors::Result<SeekedTo> {
+		let time = Time::try_from_secs_f64(time.as_secs_f64()).unwrap_or(Time::ZERO);
+		self.reader.seek(
+			SeekMode::Accurate,
+			SeekTo::Time {
+				time,
+				track_id: Some(self.track_id),
+			},
+		)
 	}
 
 	/// What the stream's clock says at its start.
@@ -536,6 +627,8 @@ fn open_streams(path: &Path, mut source: Box<dyn MediaSource>) -> Result<(Stream
 	let ranges = ogg_chain::find_links(source.as_mut())
 		.map_err(|e| Error::read(path, SymError::IoError(e)))?;
 	let Some(first) = ranges.first() else {
+		let source =
+			hide_flac_end_tag(path, source).map_err(|e| Error::read(path, SymError::IoError(e)))?;
 		return Ok((Stream::open(path, source)?, None));
 	};
 	let source = SharedSource::new(source);
@@ -577,6 +670,32 @@ fn open_streams(path: &Path, mut source: Box<dyn MediaSource>) -> Result<(Stream
 	}
 	let chain = (!chain.links.is_empty()).then_some(chain);
 	Ok((stream, chain))
+}
+
+/// Length of an ID3v1 tag: "TAG" and 125 bytes with the title, artist and so on.
+const ID3V1_LEN: u64 = 128;
+
+/// `source` without the ID3v1 tag that old taggers put after the audio of a FLAC file. Symphonia
+/// takes it for a part of the last frame, whose checksum is then wrong, and drops the frame.
+fn hide_flac_end_tag(
+	path: &Path,
+	mut source: Box<dyn MediaSource>,
+) -> std::io::Result<Box<dyn MediaSource>> {
+	let is_flac = path
+		.extension()
+		.is_some_and(|ext| ext.eq_ignore_ascii_case("flac"));
+	let audio_end = source.byte_len().and_then(|len| len.checked_sub(ID3V1_LEN));
+	let Some(audio_end) = audio_end.filter(|_| is_flac && source.is_seekable()) else {
+		return Ok(source);
+	};
+	let mut marker = [0; 3];
+	source.seek(SeekFrom::Start(audio_end))?;
+	source.read_exact(&mut marker)?;
+	source.seek(SeekFrom::Start(0))?;
+	if marker != *b"TAG" {
+		return Ok(source);
+	}
+	Ok(Box::new(SharedSource::new(source).section(0..audio_end)))
 }
 
 /// What has to be the same for two recordings to be played as one track.
@@ -634,9 +753,6 @@ fn is_mpeg_audio(reader: &dyn FormatReader) -> bool {
 /// by mistake.
 fn is_lossless(codec: AudioCodecId) -> bool {
 	use symphonia::core::codecs::audio::well_known::*;
-	// Symphonia numbers every linear PCM variant (integer and float, either byte order) in one
-	// block. A-law and mu-law come after it; they squeeze samples into 8 bits, which is lossy.
-	let linear_pcm = (CODEC_ID_PCM_S32LE..=CODEC_ID_PCM_F64BE_PLANAR).contains(&codec);
 	let lossless_compressed = [
 		CODEC_ID_FLAC,
 		CODEC_ID_ALAC,
@@ -648,7 +764,57 @@ fn is_lossless(codec: AudioCodecId) -> bool {
 		formats::samples::CODEC_ID_DSD,
 	]
 	.contains(&codec);
-	linear_pcm || lossless_compressed
+	is_linear_pcm(codec) || lossless_compressed
+}
+
+/// True for plain, uncompressed samples.
+fn is_linear_pcm(codec: AudioCodecId) -> bool {
+	use symphonia::core::codecs::audio::well_known::*;
+	// Symphonia numbers every linear PCM variant (integer and float, either byte order) in one
+	// block. A-law and mu-law come after it; they squeeze samples into 8 bits, which is lossy.
+	(CODEC_ID_PCM_S32LE..=CODEC_ID_PCM_F64BE_PLANAR).contains(&codec)
+}
+
+/// Bits per sample, if the file says.
+fn bits_per_sample(params: &AudioCodecParameters) -> Option<u32> {
+	if params.codec == CODEC_ID_ALAC {
+		// MP4 leaves the bit depth out, and CAF says 0, but ALAC keeps it in its own settings.
+		return alac_bits(params.extra_data.as_deref()?);
+	}
+	params
+		.bits_per_sample
+		.filter(|&bits| bits > 0)
+		.or(float_bits(params.codec))
+}
+
+/// The bit depth in an ALAC "magic cookie", the settings the encoder leaves for the decoder.
+fn alac_bits(mut cookie: &[u8]) -> Option<u32> {
+	// Old files put one or two 12-byte headers in front.
+	for header in [b"frma", b"alac"] {
+		if cookie.get(4..8) == Some(header) {
+			cookie = cookie.get(12..)?;
+		}
+	}
+	// It starts with the frame length (4 bytes) and the version (1 byte).
+	let bits = u32::from(*cookie.get(5)?);
+	[16, 20, 24, 32].contains(&bits).then_some(bits)
+}
+
+/// Bits per sample of a floating-point PCM codec, or `None` for every other codec. WAV files with
+/// float samples don't report a bit depth of their own.
+fn float_bits(codec: AudioCodecId) -> Option<u32> {
+	use symphonia::core::codecs::audio::well_known::*;
+	match codec {
+		CODEC_ID_PCM_F32LE
+		| CODEC_ID_PCM_F32LE_PLANAR
+		| CODEC_ID_PCM_F32BE
+		| CODEC_ID_PCM_F32BE_PLANAR => Some(32),
+		CODEC_ID_PCM_F64LE
+		| CODEC_ID_PCM_F64LE_PLANAR
+		| CODEC_ID_PCM_F64BE
+		| CODEC_ID_PCM_F64BE_PLANAR => Some(64),
+		_ => None,
+	}
 }
 
 /// Samples per channel in the whole track: the container's exact count when it has one,
@@ -751,6 +917,13 @@ const END_SEEK_MARGIN: Duration = Duration::from_millis(100);
 /// came before, so it needs a moment to settle; this is what the standard (RFC 7845) asks for.
 const OPUS_PREROLL: Duration = Duration::from_millis(80);
 
+/// How much earlier to try when a seek lands too late. A packet is rarely longer than the first.
+const SEEK_STEPS_BACK: [Duration; 3] = [
+	Duration::from_millis(200),
+	Duration::from_secs(1),
+	Duration::from_secs(5),
+];
+
 /// Where to actually seek for a request of `pos` in a track `duration` long: `pos` itself,
 /// unless that is within [`END_SEEK_MARGIN`] of the end or past it, in which case just before
 /// the end. Unknown lengths are left alone.
@@ -772,6 +945,136 @@ mod tests {
 			samples.extend_from_slice(chunk.samples);
 		}
 		samples
+	}
+
+	/// A small FLAC file of four frames of 1024 samples.
+	const FLAC: &[u8] = include_bytes!("../tests/fixtures/flac_32_side_channel.flac");
+
+	fn open_bytes(bytes: Vec<u8>) -> Decoder {
+		let source = Box::new(std::io::Cursor::new(bytes));
+		Decoder::open_source(Path::new("test.flac"), source, None, Instant::now()).expect("open")
+	}
+
+	/// The FLAC reader leaves out a frame with a wrong checksum without reporting it, so such a
+	/// file used to be passed off as bit-perfect.
+	#[test]
+	fn a_damaged_flac_frame_is_noticed() {
+		let mut bytes = FLAC.to_vec();
+		let middle = bytes.len() / 2;
+		bytes[middle] ^= 0xFF;
+		let mut dec = open_bytes(bytes);
+		assert!(!dec.is_damaged(), "the first frame is fine");
+		let samples = decode_rest(&mut dec);
+		assert_eq!(samples.len(), 3 * 1024 * 2, "one frame is missing");
+		assert!(dec.is_damaged());
+	}
+
+	/// Where each of the four audio frames in [`FLAC`] starts, in bytes.
+	fn flac_frame_starts() -> Vec<usize> {
+		// A frame starts with a sync code: here always the same two bytes, followed by the same
+		// block size and sample rate byte as in the first frame.
+		let mut at = 4;
+		loop {
+			let is_last = FLAC[at] & 0x80 != 0;
+			let length = u32::from_be_bytes([0, FLAC[at + 1], FLAC[at + 2], FLAC[at + 3]]);
+			at += 4 + length as usize;
+			if is_last {
+				break;
+			}
+		}
+		let sync = &FLAC[at..at + 3];
+		let starts: Vec<usize> = (at..FLAC.len() - 3)
+			.filter(|&i| FLAC[i..].starts_with(sync))
+			.collect();
+		assert_eq!(starts.len(), 4, "frames in the test file");
+		starts
+	}
+
+	#[test]
+	fn alac_bit_depth_is_read_from_its_settings() {
+		let cookie = |bits| {
+			let mut cookie = vec![0, 0, 16, 0, 0, bits, 40, 10, 14, 2];
+			cookie.resize(24, 0);
+			cookie
+		};
+		for bits in [16, 20, 24, 32] {
+			assert_eq!(alac_bits(&cookie(bits)), Some(u32::from(bits)));
+		}
+		assert_eq!(alac_bits(&cookie(0)), None);
+		assert_eq!(alac_bits(&[0; 3]), None, "too short");
+
+		let mut old = b"\0\0\0\x0Cfrmaalac\0\0\0\x24alac\0\0\0\0".to_vec();
+		old.extend(cookie(16));
+		assert_eq!(alac_bits(&old), Some(16));
+	}
+
+	#[test]
+	fn a_missing_end_is_noticed() {
+		let last = flac_frame_starts()[3];
+		let mut broken = FLAC.to_vec();
+		broken[last + 100] ^= 0xFF;
+		for (what, bytes) in [
+			("cut between frames", FLAC[..last].to_vec()),
+			("cut inside a frame", FLAC[..last + 100].to_vec()),
+			("last frame broken", broken),
+		] {
+			let mut dec = open_bytes(bytes);
+			let samples = decode_rest(&mut dec);
+			assert_eq!(samples.len(), 3 * 1024 * 2, "{what}");
+			assert!(dec.is_damaged(), "{what}");
+		}
+	}
+
+	#[test]
+	fn a_wav_file_that_is_cut_off_is_noticed() {
+		let mut wav = b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+		// 16-bit stereo at 44.1 kHz.
+		wav.extend_from_slice(&[1, 0, 2, 0, 0x44, 0xAC, 0, 0, 0x10, 0xB1, 2, 0, 4, 0, 16, 0]);
+		wav.extend_from_slice(b"data\x10\0\0\0");
+		wav.extend_from_slice(&[1; 16]);
+		let decode = |bytes: &[u8]| {
+			let mut dec = open_bytes(bytes.to_vec());
+			(decode_rest(&mut dec).len(), dec.is_damaged())
+		};
+		assert_eq!(decode(&wav), (8, false));
+		assert_eq!(decode(&wav[..wav.len() - 8]), (4, true));
+
+		// Programs that write to a pipe can't know the length, and say so with all ones.
+		wav[4..8].fill(0xFF);
+		wav[40..44].fill(0xFF);
+		assert_eq!(decode(&wav), (8, false), "unknown length");
+	}
+
+	/// `ffmpeg -c copy` cuts a FLAC file without encoding it again. The frames that are left keep
+	/// their old numbers, which used to look as if the start was missing.
+	#[test]
+	fn a_flac_file_cut_out_of_another_is_not_damaged() {
+		let starts = flac_frame_starts();
+		let mut cut = FLAC[..starts[0]].to_vec();
+		cut.extend_from_slice(&FLAC[starts[1]..]);
+		let mut dec = open_bytes(cut);
+		let samples = decode_rest(&mut dec);
+		assert_eq!(samples.len(), 3 * 1024 * 2);
+		assert!(!dec.is_damaged());
+	}
+
+	#[test]
+	fn a_healthy_file_is_not_called_damaged() {
+		let mut dec = open_bytes(FLAC.to_vec());
+		decode_rest(&mut dec);
+		assert!(!dec.is_damaged());
+		dec.seek(Duration::from_millis(60)).expect("seek");
+		decode_rest(&mut dec);
+		assert!(!dec.is_damaged(), "a seek is not a gap");
+
+		// Old taggers put an ID3v1 tag (128 bytes) after the audio.
+		let mut tagged = FLAC.to_vec();
+		tagged.extend_from_slice(b"TAG");
+		tagged.resize(FLAC.len() + 128, 0);
+		let mut dec = open_bytes(tagged);
+		let samples = decode_rest(&mut dec);
+		assert_eq!(samples.len(), 4 * 1024 * 2, "the last frame is played");
+		assert!(!dec.is_damaged(), "a tag at the end is not damage");
 	}
 
 	/// Wait (at most 10 s) for `preload` to finish copying.

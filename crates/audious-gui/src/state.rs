@@ -2892,6 +2892,7 @@ pub(crate) mod tests {
 				sample_rate: 44_100,
 				channels: 2,
 				bits_per_sample: Some(16),
+				float: false,
 			},
 			duration: Some(Duration::from_secs(172)),
 			total_frames: Some(7_585_200),

@@ -19,6 +19,7 @@ fn decode_all(name: &str) -> Option<(u32, u16, Option<u32>, Vec<f32>)> {
 	while let Some(chunk) = dec.next_chunk().unwrap_or_else(|e| panic!("{name}: {e}")) {
 		samples.extend_from_slice(chunk.samples);
 	}
+	assert!(!dec.is_damaged(), "{name}: called damaged");
 	Some((
 		spec.sample_rate,
 		spec.channels,
@@ -40,8 +41,8 @@ fn every_format_decodes_with_expected_spec_and_length() {
 		("flac_24_192k.flac", 192_000, 2, Some(24), false),
 		("flac_mono_44k.flac", 44_100, 1, Some(24), false),
 		("aiff_24_192k.aiff", 192_000, 2, Some(24), false),
-		("alac_24_96k.m4a", 96_000, 2, None, false),
-		("alac_24_192k.m4a", 192_000, 2, None, false),
+		("alac_24_96k.m4a", 96_000, 2, Some(24), false),
+		("alac_24_192k.m4a", 192_000, 2, Some(24), false),
 		("mkv_24_96k.mka", 96_000, 2, Some(24), false),
 		("caf_16_48k.caf", 48_000, 2, Some(16), false),
 		("wavpack_16_44k.wv", 44_100, 2, Some(16), false),
@@ -545,6 +546,24 @@ fn lossless_flag_matches_codec() {
 	}
 }
 
+/// Float WAV files don't state a bit depth. It used to be guessed as 24, which passed them off as
+/// bit-perfect on sound cards that can't hold float samples.
+#[test]
+fn float_wav_is_known_to_be_float() {
+	for (name, float) in [("wav_f32_192k.wav", true), ("wav_24_192k.wav", false)] {
+		let Some(path) = test_file(name) else {
+			continue;
+		};
+		let spec = Decoder::open(&path).expect("open").info().spec;
+		assert_eq!(spec.float, float, "{name}");
+		assert_eq!(
+			spec.bits_per_sample,
+			Some(if float { 32 } else { 24 }),
+			"{name}"
+		);
+	}
+}
+
 /// WavPack takes `f32` samples apart to store them, so check that they are put together again.
 #[test]
 fn wavpack_floats_are_bit_identical() {
@@ -604,6 +623,30 @@ fn seek_is_sample_accurate() {
 			full[start..start + n],
 			"{name}: audio after seek"
 		);
+	}
+}
+
+/// Matroska's clock only counts milliseconds, so there a seek can be off by one, but no more. It
+/// used to land up to a whole packet late.
+#[test]
+fn matroska_seeks_to_the_millisecond() {
+	let name = "mkv_24_96k.mka";
+	let Some((rate, ch, _, full)) = decode_all(name) else {
+		return;
+	};
+	let ch = ch as usize;
+	let mut dec = Decoder::open(test_file(name).unwrap()).unwrap();
+	for ms in [2_345, 7, 4_001, 1_500, 0, 81] {
+		let reached = dec.seek(std::time::Duration::from_millis(ms)).unwrap();
+		let chunk = dec.next_chunk().unwrap().expect("audio after seek");
+		let reported = (reached.as_secs_f64() * rate as f64).round() as usize;
+		let off = reached.abs_diff(std::time::Duration::from_millis(ms));
+		assert!(off.as_millis() <= 1, "{ms} ms: landed at {reached:?}");
+		let audio = &chunk.samples[..chunk.samples.len().min(64 * ch)];
+		let one_ms = rate as usize / 1000;
+		let found = (reported.saturating_sub(one_ms)..=reported + one_ms)
+			.any(|frame| full[frame * ch..].starts_with(audio));
+		assert!(found, "{ms} ms: other audio than at {reached:?}");
 	}
 }
 

@@ -501,6 +501,7 @@ mod tests {
 			sample_rate: 96_000,
 			channels: 2,
 			bits_per_sample: Some(24),
+			float: false,
 		};
 		let only = format_override(Some("S24_3LE"));
 		let (pcm, format) = match configure_with("null", &spec, only) {
@@ -559,6 +560,7 @@ mod tests {
 			sample_rate: 44_100,
 			channels: 2,
 			bits_per_sample: Some(16),
+			float: false,
 		};
 		let Ok((pcm, format)) = configure_with("null", &spec, None) else {
 			eprintln!("skipping: ALSA's null device isn't available");
@@ -689,6 +691,7 @@ mod tests {
 			sample_rate: 44_100,
 			channels: 2,
 			bits_per_sample: Some(16),
+			float: false,
 		};
 		let Ok((pcm, format)) = configure_with("null", &spec, None) else {
 			eprintln!("skipping: ALSA's null device isn't available");

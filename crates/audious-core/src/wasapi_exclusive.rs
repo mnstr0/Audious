@@ -686,6 +686,7 @@ mod tests {
 			sample_rate,
 			channels,
 			bits_per_sample: Some(24),
+			float: false,
 		}
 	}
 
