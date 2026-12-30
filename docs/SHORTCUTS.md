@@ -34,7 +34,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 
 | Shortcut | Action |
 |---|---|
-| `F` or `Enter` | Play the selected track |
+| `F` or `Enter` | Play the selected track. On the playlist tabs, or with no track selected (as after switching playlist with `Q` / `E`), play the shown playlist from where it was left (carries on if it is already playing, otherwise from the top) |
 | `X` or `Delete` | Remove the selected tracks |
 | `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and moving a playlist (with a drag or the playlists panel), newest first. Closing a playlist isn't undone (use `Ctrl + Shift + T`) and clears this history |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
@@ -97,7 +97,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 |---|---|
 | `Tab` | Switch focus between the playlist and the side panel (library or playlists) |
 | `Alt + A` / `Alt + D` (`Alt + ←` / `→`) | Focus the side panel / the playlist |
-| `Alt + W` (`Alt + ↑`) | Focus the playlist tabs (when shown; in the library list, only `Alt + ↑`, as `Alt + W` goes to the search box): `A` / `D` (`←` / `→`) switch playlist, `X` or `Delete` closes it |
+| `Alt + W` (`Alt + ↑`) | Focus the playlist tabs (when shown; in the library list, only `Alt + ↑`, as `Alt + W` goes to the search box): `A` / `D` (`←` / `→`) switch playlist, `F` or `Enter` plays it from where it was left, `X` or `Delete` closes it |
 | `S` or `↓` | From the tabs, go to the first track |
 | `Alt + S` (`Alt + ↓`) | From the tabs, go back to the track last selected in that playlist (the first track if there is none) |
 | `Shift + Tab` | Show which panel has focus |

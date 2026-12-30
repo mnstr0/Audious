@@ -130,7 +130,10 @@ const TRACKS: Group = Group {
 		kb(&["alt-shift-s", "alt-shift-down"], "Move selection down"),
 		kb(&["alt-q"], "Move to previous playlist"),
 		kb(&["alt-e"], "Move to next playlist"),
-		kb(&["f", "enter"], "Play the selected track"),
+		kb(
+			&["f", "enter"],
+			"Play the selected track (none selected: the playlist, from where it was left)",
+		),
 		kb(&["x", "delete"], "Remove selected tracks"),
 		kb(
 			&["secondary-z"],

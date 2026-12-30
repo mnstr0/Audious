@@ -1452,11 +1452,17 @@ impl PlaylistView {
 		update_state(&self.state, cx, |s| s.session.active = next);
 	}
 
+	/// F / Enter: play the selected track. With the keyboard on the tabs, or no track selected
+	/// (as after switching playlist with Q/E), play the shown playlist from where it was left,
+	/// as double-clicking its tab does.
 	fn play_selected(&mut self, _: &PlaySelected, _: &mut Window, cx: &mut Context<Self>) {
-		let Some(row) = self.cursor.or(self.selection.first().copied()) else {
-			return;
-		};
-		self.play_row(row, cx);
+		let selected = self.cursor.or(self.selection.first().copied());
+		match row_to_play(self.tabs_focused, selected) {
+			Some(row) => self.play_row(row, cx),
+			None => update_state(&self.state, cx, |s| {
+				s.play_playlist_from_last_played(s.session.active);
+			}),
+		}
 	}
 
 	/// Play the shown playlist from `row`.
@@ -2487,6 +2493,12 @@ impl Render for PlaylistView {
 	}
 }
 
+/// The row F / Enter plays, or `None` to carry on with the whole playlist from where it was
+/// left: when the tabs have the keyboard, or no track is selected.
+fn row_to_play(tabs_focused: bool, selected: Option<usize>) -> Option<usize> {
+	if tabs_focused { None } else { selected }
+}
+
 /// Listen to every mouse move and release in the window, not just those over the rows. Like
 /// the tab bar, these are added on every frame (GPUI clears them each frame) and do nothing
 /// unless a row was pressed.
@@ -2587,6 +2599,14 @@ mod tests {
 			"Sort by Title, descending"
 		);
 		assert_eq!(spoken_header(Column::Album, sort), "Sort by Release");
+	}
+
+	#[test]
+	fn f_carries_on_with_the_playlist_unless_a_track_is_selected() {
+		assert_eq!(row_to_play(false, Some(3)), Some(3));
+		assert_eq!(row_to_play(false, None), None, "just switched with Q/E");
+		assert_eq!(row_to_play(true, None), None, "on the tabs");
+		assert_eq!(row_to_play(true, Some(3)), None, "the tabs come first");
 	}
 
 	#[test]
