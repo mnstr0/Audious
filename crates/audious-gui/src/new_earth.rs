@@ -37,7 +37,7 @@ use crate::earth_globe::{
 use crate::earth_grain::paint_grain;
 use crate::earth_maps::{Ground, Rgb, blend};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
-use crate::earth_sky::{paint_moon, paint_planets, paint_stars, paint_sun, sky_at};
+use crate::earth_sky::{AirAhead, paint_moon, paint_planets, paint_stars, paint_sun, sky_at};
 use crate::lines::{eased, unit};
 use crate::new_earth_light::{EarthMaps, Light, Metering, SunGlare, globe_radius};
 use crate::new_earth_shots::{aim, darkness, moment, showing};
@@ -392,9 +392,11 @@ pub fn paint_new_earth(
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		// Stars show best in a dark picture, and a bright globe drowns them.
 		let stars = light.exposure().min(1.6);
-		paint_stars(bounds, camera, sky.stars, stars, colors, window);
-		paint_planets(bounds, camera, sky, stars, colors, window);
-		paint_moon(camera, sky, colors, window);
+		// The light's sheet, painted over them, dims them where they are behind the air.
+		let air = AirAhead::Clear;
+		paint_stars(bounds, camera, sky.stars, stars, air, colors, window);
+		paint_planets(bounds, camera, sky, stars, air, colors, window);
+		paint_moon(camera, sky, air, colors, window);
 		window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
 		if let Some(globe) = fill_path(&[&disc_outline(camera)]) {
 			window.paint_path(globe, painted(PLAIN_LAND, 1.0));

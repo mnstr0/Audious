@@ -10,14 +10,17 @@
 //! [`crate::earth`]).
 //!
 //! **Sunlight** crossing the air is knocked about by its molecules, blue light much more than
-//! red, so what reaches the ground from a low sun has turned orange (see [`sunlight_table`]).
+//! red, so what reaches the ground from a low sun is dim and has turned orange. The land shows that
+//! color (see [`ground_sunlight_table`]); clouds stand above the thickest air and lose less (see
+//! [`sunlight_table`]).
 //!
 //! **Clouds** ([`crate::new_earth_weather`]) float over the ground, are lit by the same reddened
 //! sunlight, brighter on the side facing the sun, and cast shadows away from it. They turn
 //! warm at sunset (see [`Light::cloud_sunlight`]), while the ground below fades through blue.
 //!
 //! **Glow.** Whatever is too bright for the film, such as sunlit storms and the sun's shine on the
-//! sea, spills a little light over its surroundings (see [`Light::measure_glow`]).
+//! sea, spills a little light over its surroundings (see [`Light::measure_glow`]), and past the globe's
+//! edge into space (see [`Light::spill`]).
 //!
 //! **Exposure.** Sunlight is thousands of times brighter than a screen. As on film, the
 //! brightest parts are squeezed so they whiten gently instead of cutting off (see [`film`]),
@@ -36,11 +39,12 @@ use crate::earth_globe::{
 	Camera, Vector, dot, length, limb_point, normalised, plus, scaled, stretched_unit,
 };
 use crate::earth_maps::{Maps, Rgb};
+use crate::earth_sheet::Ink;
 use crate::earth_sky::Sky;
 use crate::earth_sky::{flash_place, sun_flash, sun_shows};
 use crate::new_earth_light::{
 	AIR_HEIGHT, Glow, air_crossed, air_light, filtered, ozone_crossed, ozone_left,
-	scattered_our_way, sun_past_edge, through_ozone,
+	scattered_our_way, sun_past_edge, sunlight_on_ground, through_ozone,
 };
 use crate::valleys::{lerp, smoothstep};
 
@@ -100,6 +104,10 @@ const GROUND: f32 = 1.12;
 /// How much light the ground and the clouds get from the sky, next to full sunlight. It is blue, so
 /// it is what colors the shadows.
 const SKY: Rgb = [0.041, 0.066, 0.117];
+/// How much of the sky's blue shows in the color of sunlit land. On flat ground it would cancel out
+/// a low sun's orange, but real ground is full of slopes: those facing the sun catch more of it and
+/// see less of the sky, and turn gold.
+const SKY_ON_SLOPES: f32 = 0.35;
 
 /// How far past the globe's edge its shading reaches (pixels). The light's squares are a few
 /// pixels wide, so with less than this some of the bright ground at the edge would peep out from
@@ -162,6 +170,10 @@ const FLASH_POWER: f32 = 2.7;
 /// its film deepens the shadows, which hides some of it, and this one's doesn't.
 const SPILLS_ABOVE: f32 = 0.4;
 const GLOW: f32 = 0.5;
+/// How far past the globe's edge the glow reaches into space (Earth radii), and how strongly its
+/// faintest part is held back there: a screen shows even very little light as a grey fog.
+const SPILL_REACH: f32 = 0.4;
+const SPILL_FOG: f32 = 0.15;
 /// How quickly bright light whitens on film (see [`film`]), and the brightest light that counts
 /// for the exposure, so the sun's glare alone doesn't darken a picture.
 const FILM_SPEED: f32 = 1.4;
@@ -266,7 +278,9 @@ pub struct Light<'a> {
 	maps: Option<&'a Maps>,
 	/// How far round the clouds have drifted (the sine and cosine of the angle).
 	drift: (f32, f32),
+	/// The sunlight high up, where the clouds are, and on the ground (see [`sunlight_table`]).
 	sunlight: &'static [Rgb],
+	ground_sunlight: &'static [Rgb],
 	exposure: f32,
 	/// The glow of all that is too bright, once it is measured (see [`Light::measure_glow`]).
 	glow: Glow,
@@ -304,6 +318,7 @@ impl<'a> Light<'a> {
 			maps,
 			drift: drift.sin_cos(),
 			sunlight: sunlight_table(),
+			ground_sunlight: ground_sunlight_table(),
 			exposure: 1.0,
 			glow: Glow::default(),
 			apart: 1.0,
@@ -398,7 +413,7 @@ impl<'a> Light<'a> {
 	pub fn veil(&self, x: f32, y: f32) -> Veil {
 		let raw = self.look(x, y);
 		let glare = self.glare(x, y);
-		// It ends with the globe: past the edge it would show the sheet's squares in dark space.
+		// It ends with the globe: from there on it is painted apart (see [`Light::spill`]).
 		let glow = self.glow.at(x, y).map(|glow| GLOW * glow * raw.inside);
 		let shown = |ground: f32| -> Rgb {
 			let light = raw.seen_over(ground);
@@ -412,9 +427,10 @@ impl<'a> Light<'a> {
 		} else {
 			(0.35 * contrast(0) + 0.45 * contrast(1) + 0.2 * contrast(2)).clamp(0.0, 1.0)
 		};
-		let tint = self.tint(raw);
+		let (tint, keeps) = self.tint(raw);
 		let lit = self.colors.lit(std::array::from_fn(|k| {
-			(dark[k] - through * dark_plain + tint[k]).clamp(0.0, 1.0 - through) * raw.inside
+			(dark[k] - through * dark_plain + tint[k]).clamp(0.0, 1.0 - through * keeps)
+				* raw.inside
 		}));
 		let glare = self.colors.lit(
 			self.glare_color
@@ -430,22 +446,63 @@ impl<'a> Light<'a> {
 		let most = added[0].max(added[1]).max(added[2]);
 		Veil {
 			added,
-			hides: (1.0 - through * (1.0 - solid)).max(most),
+			hides: (1.0 - through * keeps * (1.0 - solid)).max(most),
 		}
 	}
 
-	/// What the color of the light on land adds to it, as a screen shows it: blue in the shadows,
-	/// where only the sky's light falls. One see-through color lets as much red through as blue, so
-	/// this has to be added. The sea is so dark that the light in the air over it hides its own.
-	fn tint(&self, raw: Raw) -> Rgb {
+	/// The glow at `(x, y)` on screen that spills past the globe's edge into space. It takes over
+	/// gently where that of [`Light::veil`] fades out, just inside the edge, so no line shows.
+	pub fn spill(&self, x: f32, y: f32) -> Ink {
+		let sight = Sight::new(self.camera, self.camera.ray(x, y));
+		if sight.nearest <= 0.0 {
+			return [0.0; 4];
+		}
+		let outside = 1.0 - self.inside(sight.clearance);
+		let shows = outside * smoothstep(1.0 + SPILL_REACH, 1.0, sight.clearance);
+		if shows <= 0.0 {
+			return [0.0; 4];
+		}
+		let glow = self.glow.at(x, y).map(|glow| film(GLOW * glow));
+		let most = strongest(glow);
+		let shows = shows * most / (most + SPILL_FOG);
+		let [r, g, b] = self.colors.lit(glow.map(|glow| shows * glow));
+		// It hides no more than it has to, so the stars stay in sight.
+		[r, g, b, r.max(g).max(b)]
+	}
+
+	/// How far inside the globe's edge a line of sight is that comes this close to its middle (Earth
+	/// radii): 1 well inside, 0 on the edge and outside.
+	fn inside(&self, clearance: f32) -> f32 {
+		let pixel = length(self.camera.round_at) / self.camera.focal;
+		let last = LAST_HAZE.max(LAST_SQUARES * self.apart * pixel);
+		smoothstep(1.0, 1.0 - last, clearance)
+	}
+
+	/// What the color of the light on land adds to it, as a screen shows it: gold where the sun is
+	/// low, and blue in the shadows, where only the sky's light falls. And how much of the ground
+	/// still shows (0 to 1). The sea is so dark that the light in the air over it hides its own.
+	///
+	/// One see-through color lets as much red through as blue, so this has to be added. Gold is
+	/// mostly a lack of blue, though: there, as much of the ground is hidden as blue is missing,
+	/// and its red and green are added back.
+	fn tint(&self, raw: Raw) -> (Rgb, f32) {
 		let even = brightness(raw.through);
 		if raw.land <= 0.0 || raw.through == [even; 3] {
-			return [0.0; 3];
+			return ([0.0; 3], 1.0);
 		}
 		let shown = |through: f32| film(MIDDLE_GROUND * through * self.exposure);
 		let plain = shown(even);
-		raw.through
-			.map(|through| raw.land * (shown(through) - plain).max(0.0))
+		let [red, _, blue] = raw.through.map(shown);
+		let missing = if red > blue {
+			(plain - blue).max(0.0)
+		} else {
+			0.0
+		};
+		let added = raw.through.map(|through| {
+			// Right for ground neither dark nor bright.
+			raw.land * (shown(through) - (plain - missing)).max(0.0)
+		});
+		(added, 1.0 - raw.land * missing / plain.max(1e-6))
 	}
 
 	/// How strong the sun's glare is at `(x, y)` on screen (0 to 1), its flash by the globe's
@@ -562,8 +619,7 @@ impl<'a> Light<'a> {
 		// Where the line of sight comes nearest to the globe's middle: on its visible edge, right
 		// over the edge, or level with it.
 		let closest = plus(self.camera.round_at, scaled(direction, nearest));
-		let last = LAST_HAZE.max(LAST_SQUARES * self.apart * pixel);
-		let inside = smoothstep(1.0, 1.0 - last, clearance);
+		let inside = self.inside(clearance);
 		let place = normalised(plus(self.camera.round_at, scaled(direction, sight.hits())));
 		let facing = lerp(
 			dot(place, self.sun),
@@ -596,11 +652,10 @@ impl<'a> Light<'a> {
 	fn ground(&self, place: Vector, direction: Vector, air: (Rgb, f32), inside: f32) -> Raw {
 		let up = dot(place, self.sun);
 		let uncovered = self.uncovered(place);
-		let sun = self.sunlight(up).map(|light| light * uncovered);
+		let sun = in_table(self.ground_sunlight, up).map(|light| light * uncovered);
 		let facing = up.max(0.0);
 		// Light from the sky, which lasts a little after sunset.
-		let day = smoothstep(-0.12, 0.25, up) * uncovered;
-		let sky = SKY.map(|sky| sky * day);
+		let sky = sky_light(up).map(|light| light * uncovered);
 		let moon = self.full_moon * dot(place, self.moon).max(0.0);
 		let night = NIGHT + MOONLIGHT * moon;
 		// The clouds are a little above the ground, so a slanting look meets them earlier.
@@ -631,7 +686,6 @@ impl<'a> Light<'a> {
 
 		// Low sun lights slanted ground a little more than a flat floor would get.
 		let facing = low_sun_boost(facing);
-		let lit = brightness(sun) * facing;
 		let shadow = 1.0 - CLOUD_SHADOW * shading;
 		// Thin cloud is see-through; thick cloud hides everything.
 		let thick = 1.0 - (1.0 - cloud).max(0.0).powf(1.5);
@@ -640,6 +694,9 @@ impl<'a> Light<'a> {
 		let cloud_light =
 			|k: usize| CLOUD_WHITE * (cloud_sun[k] * relief + sky[k]) + night * MOONLIT[k];
 		let sea = self.maps.map_or(1.0, |maps| maps.sea(place));
+		// Only land shows the color of the sun's light. On the sea it would leave a warm stripe
+		// between day and night.
+		let lit = sun.map(|light| facing * lerp(light, brightness(sun), sea));
 		let shine = if sea > 0.0 {
 			self.shine(place, direction, sea * shadow * uncovered)
 		} else {
@@ -650,8 +707,8 @@ impl<'a> Light<'a> {
 		let glow = TWILIGHT.map(|color| dusk * color);
 		let (color, haze) = air;
 		Raw {
-			through: sky
-				.map(|sky| ((GROUND * lit * shadow + sky + night) * (1.0 - solid)).min(1.0)),
+			through: ground_light(lit.map(|light| GROUND * light * shadow), sky, night, sea)
+				.map(|light| (light * (1.0 - solid)).min(1.0)),
 			added: std::array::from_fn(|k| {
 				cloud_light(k) * solid + (shine[k] + glow[k]) * (1.0 - solid) * inside
 			}),
@@ -701,15 +758,19 @@ impl<'a> Light<'a> {
 		self.sunlight(up).map(|light| light * caught)
 	}
 
-	/// How much sunlight gets down to the ground where the sun is `up` in the sky (the sine of
-	/// its angle above the horizon).
+	/// How much sunlight gets to the clouds and the sea's shine where the sun is `up` in the sky
+	/// (the sine of its angle above the horizon).
 	fn sunlight(&self, up: f32) -> Rgb {
-		let place =
-			((up - LOWEST_SUN) / (1.0 - LOWEST_SUN)).clamp(0.0, 1.0) * (SUN_ANGLES - 1) as f32;
-		let left = (place as usize).min(SUN_ANGLES - 2);
-		let (a, b) = (self.sunlight[left], self.sunlight[left + 1]);
-		std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (place - left as f32))
+		in_table(self.sunlight, up)
 	}
+}
+
+/// What `table` (see [`sun_table`]) says for a sun `up` in the sky (the sine of its angle).
+fn in_table(table: &[Rgb], up: f32) -> Rgb {
+	let place = ((up - LOWEST_SUN) / (1.0 - LOWEST_SUN)).clamp(0.0, 1.0) * (SUN_ANGLES - 1) as f32;
+	let left = (place as usize).min(SUN_ANGLES - 2);
+	let (a, b) = (table[left], table[left + 1]);
+	std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (place - left as f32))
 }
 
 /// The color of the glare of a sun seen `above` the globe's edge (Earth radii). Only the color
@@ -718,6 +779,23 @@ fn glare_color(above: f32) -> Rgb {
 	let light = sun_past_edge(above.max(0.0) / AIR_HEIGHT, AIR_HEIGHT);
 	let most = strongest(light);
 	std::array::from_fn(|k| GLARE_COLOR[k] * light[k] / most)
+}
+
+/// The light of the sky itself where the sun is `up` in it (the sine of its angle). It lasts a
+/// little after sunset.
+fn sky_light(up: f32) -> Rgb {
+	SKY.map(|sky| sky * smoothstep(-0.12, 0.25, up))
+}
+
+/// The light on ground that gets `direct` sunlight, and the light of the `sky` and the `night`. Its
+/// color on land is that of slopes facing the sun (see [`SKY_ON_SLOPES`]), its brightness that of
+/// flat ground. `sea` is how much of the ground is water (0 to 1), which has no slopes.
+fn ground_light(direct: Rgb, sky: Rgb, night: f32, sea: f32) -> Rgb {
+	let with_sky =
+		|share: f32| -> Rgb { std::array::from_fn(|k| direct[k] + share * sky[k] + night) };
+	let color = with_sky(lerp(SKY_ON_SLOPES, 1.0, sea));
+	let brighter = brightness(with_sky(1.0)) / brightness(color);
+	color.map(|light| light * brighter)
 }
 
 /// How far towards the sun the cloud is whose shadow falls on a place (Earth radii) where the sun
@@ -831,19 +909,30 @@ fn strongest(light: Rgb) -> f32 {
 	light[0].max(light[1]).max(light[2])
 }
 
-/// How much sunlight gets to the ground for each height of the sun in the sky (see
+/// How much sunlight gets to the clouds for each height of the sun in the sky (see
 /// [`Light::sunlight`]), worked out once.
 fn sunlight_table() -> &'static [Rgb] {
 	static TABLE: OnceLock<Vec<Rgb>> = OnceLock::new();
 	TABLE.get_or_init(|| {
-		(0..SUN_ANGLES)
-			.map(|k| {
-				let up = LOWEST_SUN + (1.0 - LOWEST_SUN) * k as f32 / (SUN_ANGLES - 1) as f32;
-				let air = air_towards_sun(up);
-				SCATTERED.map(|scattered| (-air * (scattered + DUST)).exp())
-			})
-			.collect()
+		sun_table(|up| {
+			let air = air_towards_sun(up);
+			SCATTERED.map(|scattered| (-air * (scattered + DUST)).exp())
+		})
 	})
+}
+
+/// The same for the ground, under all of the air: as in New Earth (see [`sunlight_on_ground`]).
+fn ground_sunlight_table() -> &'static [Rgb] {
+	static TABLE: OnceLock<Vec<Rgb>> = OnceLock::new();
+	TABLE.get_or_init(|| sun_table(sunlight_on_ground))
+}
+
+/// `light` for each height of the sun in the sky, from [`LOWEST_SUN`] to overhead.
+fn sun_table(light: impl Fn(f32) -> Rgb) -> Vec<Rgb> {
+	(0..SUN_ANGLES)
+		.map(|k| LOWEST_SUN + (1.0 - LOWEST_SUN) * k as f32 / (SUN_ANGLES - 1) as f32)
+		.map(light)
+		.collect()
 }
 
 /// How much air sunlight crosses to reach the ground, next to coming straight down, where the
@@ -1278,15 +1367,58 @@ mod tests {
 		let light = light(c, c.round_at);
 		// Land lit by the sky alone, and by the sun as well.
 		let land = |sunlight: f32| {
-			light.tint(Raw {
-				through: SKY.map(|sky| (sunlight + sky).min(1.0)),
-				land: 1.0,
-				..Raw::default()
-			})
+			light
+				.tint(Raw {
+					through: SKY.map(|sky| (sunlight + sky).min(1.0)),
+					land: 1.0,
+					..Raw::default()
+				})
+				.0
 		};
 		let ([red, _, blue], sunlit) = (land(0.0), land(1.0));
 		assert!(red == 0.0 && blue > 0.02, "{red} {blue}");
 		assert_eq!(sunlit, [0.0; 3]);
+	}
+
+	#[test]
+	fn a_low_sun_lights_the_land_dimly_and_in_gold() {
+		let c = camera_at(0.0);
+		let light = light(c, c.round_at);
+		let on_ground = |up: f32| in_table(light.ground_sunlight, up);
+		// The gold that a sun `up` in the sky adds to land, or to ground as flat as the `sea`.
+		let gold = |up: f32, sea: f32| {
+			let direct = on_ground(up).map(|light| GROUND * low_sun_boost(up) * light);
+			let ([red, green, blue], keeps) = light.tint(Raw {
+				through: ground_light(direct, sky_light(up), NIGHT, sea)
+					.map(|light| light.min(1.0)),
+				land: 1.0,
+				..Raw::default()
+			});
+			assert!(keeps <= 1.0 && green <= red.max(blue));
+			red - blue
+		};
+		// At least five of a screen's steps, which show, and hardly any without slopes.
+		assert!(gold(0.1, 0.0) > 0.02, "{}", gold(0.1, 0.0));
+		assert!(gold(0.1, 1.0) < 0.01, "{}", gold(0.1, 1.0));
+		assert!(gold(1.0, 0.0).abs() < 0.01, "white at noon");
+		// The sky's light alone, as in a shadow, stays just as blue, and nothing gets brighter.
+		let shadow = ground_light([0.0; 3], SKY, 0.0, 0.0);
+		assert!((0..3).all(|k| (shadow[k] - SKY[k]).abs() < 1e-6));
+		let (land, sea) = (
+			ground_light([0.1, 0.07, 0.03], SKY, NIGHT, 0.0),
+			ground_light([0.1, 0.07, 0.03], SKY, NIGHT, 1.0),
+		);
+		assert!((brightness(land) - brightness(sea)).abs() < 1e-6);
+		assert!(land[0] / land[2] > sea[0] / sea[2]);
+		// Clouds stand above the thickest air, so they keep more of a low sun's light.
+		assert!(brightness(on_ground(0.1)) < 0.8 * brightness(light.sunlight(0.1)));
+		// It fades steadily into the night, with no sudden step.
+		for step in 0..100 {
+			let up = step as f32 / 100.0;
+			let lit = |up: f32| up * brightness(on_ground(up));
+			let brighter = lit(up + 0.01) - lit(up);
+			assert!((0.0..0.02).contains(&brighter), "{brighter} at {up}");
+		}
 	}
 
 	#[test]
@@ -1302,7 +1434,7 @@ mod tests {
 	}
 
 	#[test]
-	fn glow_brightens_the_globe_but_not_the_space_round_it() {
+	fn glow_brightens_the_globe_and_the_space_close_round_it() {
 		let c = camera_at(0.0);
 		let mut light = light(c, c.round_at);
 		let looks = |bright: f32| Glow::looks(c, (800.0, 400.0), |_, _| [bright; 3]);
@@ -1313,6 +1445,18 @@ mod tests {
 		assert_eq!(middle(&light), before);
 		light.set_glow(Glow::new(c, (800.0, 400.0), &looks(2.0), 1.0, SPILLS_ABOVE));
 		assert!(middle(&light) > before + 0.02);
+		// Up from the middle of the picture to this close to the globe's middle (at its edge, 1).
+		let spill = |clearance: f32| {
+			let edge = c.focal / length(c.round_at);
+			let y = (0..4000)
+				.map(|k| c.centre_y - k as f32 / 2000.0 * edge)
+				.find(|y| Sight::new(c, c.ray(c.centre_x, *y)).clearance >= clearance);
+			light.spill(c.centre_x, y.expect("so far out is in reach"))
+		};
+		assert_eq!(spill(0.9), [0.0; 4], "the veil's own glow is there");
+		assert!(spill(1.01)[3] > 0.05, "{:?}", spill(1.01));
+		assert!(spill(1.05)[3] > spill(1.25)[3]);
+		assert_eq!(spill(1.0 + SPILL_REACH + 0.01), [0.0; 4]);
 		assert_eq!(light.veil(5.0, 5.0), Veil::default());
 	}
 }

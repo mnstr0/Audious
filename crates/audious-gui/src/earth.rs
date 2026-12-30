@@ -18,6 +18,7 @@
 //!    ([`crate::earth_grain`]).
 //! 5. **The light** ([`crate::earth_light`]): one see-through sheet holding day and night, the
 //!    air, the clouds and their shadows, the sun's shine on the sea, and its glare.
+//!    The glow of whatever is too bright goes on past the globe's edge, in a sheet of its own.
 //! 6. **City lights** on the night side, where NASA's Black Marble map sees them.
 //! 7. **The rim**, the thin bright line of air round the globe's edge (see [`paint_rim`]).
 //! 8. **The first spark** of a sun just touching the Earth's edge.
@@ -55,8 +56,8 @@ use crate::earth_shots::{
 	showing,
 };
 use crate::earth_sky::{
-	DOT_POINTS, MOON_RADIUS, Sky, circle, dot_outline, moon_from, paint_flash, paint_moon,
-	paint_planets, paint_stars, paint_sun, sky_at,
+	AirAhead, DOT_POINTS, MOON_RADIUS, Sky, circle, dot_outline, moon_from, paint_flash,
+	paint_moon, paint_planets, paint_stars, paint_sun, sky_at,
 };
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
@@ -181,6 +182,11 @@ const ICE_TOLERANCE: Tolerance = Tolerance {
 /// ones takes longer than there is, and doesn't show.
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.008,
+	bright: 0.016,
+};
+/// In dark space a square even two of the screen's steps off shows as a block in the glow.
+const SPILL_TOLERANCE: Tolerance = Tolerance {
+	dark: 0.003,
 	bright: 0.016,
 };
 
@@ -568,12 +574,14 @@ impl EarthScene {
 	}
 }
 
-/// The sheets of land, ice and light for one stretch of time (see [`STRETCH`]).
+/// The sheets of land, ice, light and glow for one stretch of time (see [`STRETCH`]).
 #[derive(Default)]
 struct Sheets {
 	land: Sheet,
 	ice: Sheet,
 	light: Sheet,
+	/// The glow that spills past the globe's edge into space (see [`Light::spill`]).
+	spill: Sheet,
 }
 
 /// The sheets being shown, and those for the stretch of time after it, which are worked out in
@@ -763,7 +771,15 @@ fn paint_covered_sun(picture: Picture, sheets: &EarthSheets, window: &mut Window
 	let Some(corona) = Corona::new(camera, sky, colors) else {
 		return;
 	};
-	paint_stars(bounds, camera, sky.stars, corona.darkness(), colors, window);
+	paint_stars(
+		bounds,
+		camera,
+		sky.stars,
+		corona.darkness(),
+		AirAhead::Dims,
+		colors,
+		window,
+	);
 	sheets.shown.light.paint(sheets.share(scene), window);
 	corona.paint_discs(window);
 }
@@ -794,9 +810,10 @@ fn paint_globe(
 	);
 	let share = sheets.share(scene);
 	let exposure = light.exposure();
-	paint_stars(bounds, camera, sky.stars, exposure.max(1.0), colors, window);
-	paint_planets(bounds, camera, sky, exposure.max(1.0), colors, window);
-	paint_moon(camera, sky, colors, window);
+	let (stars, air) = (exposure.max(1.0), AirAhead::Dims);
+	paint_stars(bounds, camera, sky.stars, stars, air, colors, window);
+	paint_planets(bounds, camera, sky, stars, air, colors, window);
+	paint_moon(camera, sky, air, colors, window);
 	window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
 	paint_plain_land(camera, colors, window);
 	sheets.shown.land.paint(share, window);
@@ -813,6 +830,8 @@ fn paint_globe(
 	sheets.shown.light.paint(share, window);
 	// Before the city lights, or it would cut a dark strip through their glow over the edge.
 	tidy_edge(&light, sky, colors, window);
+	// After it, for the same reason.
+	sheets.shown.spill.paint(share, window);
 	let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
 	paint_threads(&towns, bounds, exposure, colors, window);
 	window.paint_layer(|window| {
@@ -958,6 +977,10 @@ fn work_out(mut sheets: Sheets, seen: Seen, sky: Sky, maps: Option<&Maps>) -> Sh
 		.light
 		.work_out(bounds, finest, scale, LIGHT_TOLERANCE, inks);
 	let finest = LAND_ROUGHER * finest;
+	let inks = Inks::over_time(lights.map(|light| move |x, y| light.spill(x, y)));
+	sheets
+		.spill
+		.work_out(bounds, finest, scale, SPILL_TOLERANCE, inks);
 	let inks = Inks::over_time(
 		lights.map(|light| move |x, y| land_ink(x, y, finest, light, colors, maps)),
 	);

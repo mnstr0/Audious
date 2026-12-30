@@ -570,6 +570,15 @@ pub fn filtered(light: Rgb, through: Rgb) -> Rgb {
 	std::array::from_fn(|k| light[k] * through[k])
 }
 
+/// What is left of sunlight where it reaches the ground with the sun `height` up in the sky (as for
+/// [`air_crossed`]), next to a sun straight overhead: dimmer and more orange the lower it is.
+pub fn sunlight_on_ground(height: f32) -> Rgb {
+	after_air(
+		air_crossed(height, AIR_HEIGHT),
+		ozone_crossed(height, AIR_HEIGHT),
+	)
+}
+
 /// What is left of sunlight once it has crossed `crossed` of the air and `ozone` of the ozone layer.
 /// As a camera is set to do, it takes the light of a sun straight overhead for white.
 fn after_air(crossed: f32, ozone: f32) -> Rgb {
@@ -585,6 +594,17 @@ pub fn sun_past_edge(above: f32, air_height: f32) -> Rgb {
 		0.5 * ozone_crossed(0.0, air_height) * ozone_left(above),
 	);
 	light.map(|light| light.powf(0.6))
+}
+
+/// How much of the light of something behind the globe's edge (a star, the Moon) gets through the
+/// air, seen `above` the edge (in [`AIR_HEIGHT`]s): next to none right by the ground, and more red
+/// than blue.
+pub fn left_past_edge(above: f32) -> Rgb {
+	let above = above.max(0.0);
+	let crossed = 2.0 * air_crossed(0.0, AIR_HEIGHT) * (-above).exp();
+	let ozone = 2.0 * ozone_left(above) * ozone_crossed(0.0, AIR_HEIGHT);
+	let clear = SCATTERED.map(|scatters| (-(scatters + HAZE) * crossed).exp());
+	filtered(clear, through_ozone(ozone))
 }
 
 /// How bright a screen shows `light`: as it is while it is dark, and squeezed more and more towards
@@ -741,6 +761,18 @@ fn spread(light: &[Rgb], reach: usize) -> Vec<Rgb> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn stars_and_the_moon_fade_and_redden_as_they_sink_into_the_air() {
+		assert!(left_past_edge(0.0)[1] < 0.02);
+		assert!(left_past_edge(9.0).iter().all(|left| *left > 0.99));
+		for step in 0..90 {
+			let [lower, higher] = [step, step + 1].map(|step| left_past_edge(step as f32 / 10.0));
+			assert!((0..3).all(|k| lower[k] <= higher[k]));
+		}
+		let [red, _, blue] = left_past_edge(2.0);
+		assert!(red > 1.3 * blue, "{red} {blue}");
+	}
 
 	#[test]
 	fn light_crosses_more_air_the_lower_the_sun() {
