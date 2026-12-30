@@ -12,8 +12,8 @@ use crate::ui::{ActiveTheme, Corners, h_flex, rems_from_px, v_flex};
 use gpui::{
 	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla, Image,
 	ImageFormat, ImageId, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-	Render, RenderImage, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-	Window, div, hsla, img, prelude::FluentBuilder, px, text,
+	Pixels, Render, RenderImage, Role, SharedString, StatefulInteractiveElement, Styled,
+	StyledImage, TextRun, Window, div, font, hsla, img, prelude::FluentBuilder, px, rems, text,
 };
 
 use audious_core::SignalPath;
@@ -621,8 +621,9 @@ pub fn path_color(path: &SignalPath, theme: &crate::ui::Theme) -> gpui::Hsla {
 /// Tooltip listing every audio detail (from [`format::audio_details`]) as label/value rows.
 /// Used on the signal-path text here and in the status bar.
 pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
-	Tooltip::element(move |_, cx| {
+	Tooltip::element(move |window, cx| {
 		let theme = cx.theme();
+		let label_width = widest_label(&rows, &theme.font_family, window);
 		v_flex()
 			.gap_0p5()
 			.text_xs()
@@ -632,14 +633,41 @@ pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 					.items_start()
 					.child(
 						div()
-							.w(rems_from_px(72.))
+							.w(label_width)
 							.flex_shrink_0()
+							.whitespace_nowrap()
 							.text_color(theme.muted_foreground)
 							.child(*label),
 					)
-					.child(div().max_w(rems_from_px(360.)).child(value.clone()))
+					.child(div().max_w(rems_from_px(400.)).child(value.clone()))
 			}))
 	})
+}
+
+/// How wide the longest label in `rows` is in the font called `family`, at the tooltip's text
+/// size (`text_xs`). Measured because a monospaced font (the retro style) needs more room than
+/// the others.
+fn widest_label(rows: &[(&'static str, String)], family: &SharedString, window: &Window) -> Pixels {
+	let font_size = rems(0.75).to_pixels(window.rem_size());
+	let widest = rows
+		.iter()
+		.map(|(label, _)| {
+			let run = TextRun {
+				len: label.len(),
+				font: font(family.clone()),
+				color: hsla(0., 0., 0., 1.),
+				background_color: None,
+				underline: None,
+				strikethrough: None,
+			};
+			let line = window
+				.text_system()
+				.layout_line(*label, font_size, &[run], None);
+			line.width
+		})
+		.fold(px(0.), Pixels::max);
+	// Whole pixels, so rounding never cuts the longest label short.
+	widest.ceil()
 }
 
 /// The tooltip on the signal-path line (status bar and now-playing panel): every audio detail
