@@ -1261,17 +1261,6 @@ impl AppState {
 		}
 	}
 
-	/// Play the shown playlist (Shift+F) from the track it was left paused on, or from the top
-	/// if it has none. Does nothing if it is the playlist already playing or paused: that one
-	/// is controlled with Space and Shift+Space only.
-	pub fn play_shown_playlist(&mut self) {
-		let shown = self.session.active;
-		if self.playing_playlist == Some(shown) && self.transport != Transport::Stopped {
-			return;
-		}
-		self.play_playlist_from_last_played(shown);
-	}
-
 	/// The row and position playlist `playlist` was last playing at, if that track is still in
 	/// it and can be played.
 	fn last_played_start(&self, playlist: usize) -> Option<(usize, Duration)> {
@@ -3448,31 +3437,27 @@ pub(crate) mod tests {
 	}
 
 	#[test]
-	fn shift_f_plays_the_shown_playlist_from_where_it_was_left() {
+	fn a_left_playlist_carries_on_from_its_track() {
 		let mut s = playing_a_at_42s(2);
 		s.play_playlist(1, 0);
-		s.session.active = 0;
-		s.play_shown_playlist();
+		s.play_playlist_from_last_played(0);
 		assert_eq!(s.playing_playlist, Some(0));
 		assert_eq!(s.starting_row, Some(2), "carries on at A's third track");
 	}
 
 	#[test]
-	fn shift_f_plays_a_never_played_playlist_from_the_top() {
+	fn a_never_played_playlist_starts_from_the_top() {
 		let mut s = playing_a_at_42s(2);
-		s.session.active = 1;
-		s.play_shown_playlist();
+		s.play_playlist_from_last_played(1);
 		assert_eq!(s.playing_playlist, Some(1));
 		assert_eq!(s.starting_row, Some(0));
 	}
 
 	#[test]
-	fn shift_f_leaves_the_playing_playlist_alone() {
+	fn the_playing_playlist_is_not_restarted() {
 		let mut s = playing_a_at_42s(2);
 		s.apply_event(Event::Paused(true));
-		s.session.active = 0;
-		s.play_shown_playlist();
-		assert_eq!(s.transport, Transport::Paused, "still paused");
+		s.play_playlist_from_last_played(0);
 		assert_eq!(s.starting_row, None, "nothing restarted");
 		assert_eq!(s.session.playlists[0].last_played, None);
 	}

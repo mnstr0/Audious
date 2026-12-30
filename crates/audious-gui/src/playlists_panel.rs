@@ -1,6 +1,6 @@
 //! Left dock, in place of the library: every playlist, one per row, in tab order.
 //!
-//! Click a row to show that playlist; double-click it (or press Enter, F or Shift+F) to show
+//! Click a row to show that playlist; double-click it (or press Enter or F) to show
 //! and play it from where it was paused, with its tab and track scrolled into view.
 //! Drag a row up or down to move the playlist, which moves its tab too. The ✕ at the left of a
 //! row deletes the playlist; Ctrl+Shift+T brings it back, and Ctrl+Z undoes a move.
@@ -12,8 +12,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::actions::{
-	MoveSelectionDown, MoveSelectionUp, PLAYLISTS_CONTEXT, PlaySelected, PlayShownPlaylist,
-	RemoveSelected, SelectDown, SelectUp, ShowFocus,
+	MoveSelectionDown, MoveSelectionUp, PLAYLISTS_CONTEXT, PlaySelected, RemoveSelected,
+	SelectDown, SelectUp, ShowFocus,
 };
 use crate::state::{AppState, Transport};
 use crate::state_update::update_state;
@@ -510,12 +510,6 @@ impl Render for PlaylistsPanel {
 				cx.listener(|this, _: &MoveSelectionDown, _, cx| this.move_highlighted(1, cx)),
 			)
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
-				if let Some(row) = this.highlight(cx) {
-					this.show_and_play(row, cx);
-				}
-			}))
-			// Shift+F: elsewhere it plays the shown playlist; here, the highlighted one.
-			.on_action(cx.listener(|this, _: &PlayShownPlaylist, _, cx| {
 				if let Some(row) = this.highlight(cx) {
 					this.show_and_play(row, cx);
 				}

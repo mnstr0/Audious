@@ -3673,9 +3673,6 @@ impl Render for Workspace {
 			.on_action(
 				cx.listener(|this, _: &Stop, _, cx| update_state(&this.state, cx, |s| s.stop())),
 			)
-			.on_action(cx.listener(|this, _: &PlayShownPlaylist, _, cx| {
-				update_state(&this.state, cx, |s| s.play_shown_playlist())
-			}))
 			.on_action(
 				cx.listener(|this, _: &NextTrack, _, cx| {
 					update_state(&this.state, cx, |s| s.next())

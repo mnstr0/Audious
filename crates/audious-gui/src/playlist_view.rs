@@ -834,7 +834,7 @@ impl PlaylistView {
 	}
 
 	/// Show playlist `playlist` and bring it into view: its tab in the tab bar, and its
-	/// playing (or paused) track in the list. Used by Shift+F in the playlists panel.
+	/// playing (or paused) track in the list. Used by F in the playlists panel.
 	pub fn reveal_playlist(&mut self, playlist: usize, cx: &mut Context<Self>) {
 		self.open_tab(playlist, cx);
 		self.tab_reveal += 1;

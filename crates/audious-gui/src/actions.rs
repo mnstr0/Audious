@@ -88,9 +88,6 @@ actions!(
 		RescanLibrary,
 		ScrollToPlaying,
 		PlaySelected,
-		/// Play the shown playlist from the track it was left paused on, or from the top. Does
-		/// nothing if it is the playlist already playing (Space and Shift+Space handle that).
-		PlayShownPlaylist,
 		/// Library: add the highlighted track, album or artist to the current playlist without
 		/// playing it.
 		AppendSelected,
@@ -266,7 +263,6 @@ fn app_bindings() -> Vec<KeyBinding> {
 		bind("alt-shift-s", MoveSelectionDown, Some(NOT_TYPING)),
 		bind("alt-shift-down", MoveSelectionDown, Some(NOT_TYPING)),
 		bind("f", PlaySelected, Some(NOT_TYPING_OR_LIBRARY)),
-		bind("shift-f", PlayShownPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
 		bind("enter", PlaySelected, Some(NOT_TYPING)),
 		bind("x", RemoveSelected, Some(NOT_TYPING_OR_LIBRARY)),
 		bind("delete", RemoveSelected, Some(NOT_TYPING)),
@@ -399,7 +395,6 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(ChooseExclusiveCard),
 		),
 		("Scroll to Playing Track", Box::new(ScrollToPlaying)),
-		("Play Shown Playlist", Box::new(PlayShownPlaylist)),
 		("New Playlist", Box::new(NewPlaylist)),
 		("Rename Playlist…", Box::new(RenamePlaylist)),
 		("Close Playlist", Box::new(ClosePlaylist)),
@@ -520,15 +515,10 @@ mod tests {
 	}
 
 	#[test]
-	fn shift_f_plays_the_shown_playlist_and_space_keeps_its_jobs() {
+	fn space_controls_the_playing_track() {
 		let playlist = [CONTEXT];
-		assert!(key_runs("shift-f", &playlist, &PlayShownPlaylist));
-		// Space and Shift+Space still only control the playing track.
 		assert!(key_runs("space", &playlist, &PlayPause));
 		assert!(key_runs("shift-space", &playlist, &Stop));
-		// Typing a capital F in a text box types it.
-		let typing = [CONTEXT, crate::ui::text_input::INPUT_CONTEXT];
-		assert!(!key_runs("shift-f", &typing, &PlayShownPlaylist));
 	}
 
 	#[test]
@@ -605,7 +595,6 @@ mod tests {
 		assert!(key_runs("alt-shift-s", &panel, &MoveSelectionDown));
 		assert!(key_runs("f", &panel, &PlaySelected));
 		assert!(key_runs("enter", &panel, &PlaySelected));
-		assert!(key_runs("shift-f", &panel, &PlayShownPlaylist));
 		assert!(key_runs("x", &panel, &RemoveSelected));
 		assert!(key_runs("delete", &panel, &RemoveSelected));
 		assert!(key_runs("secondary-z", &panel, &UndoRemove));

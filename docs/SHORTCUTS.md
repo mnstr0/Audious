@@ -25,7 +25,6 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `Space` | Play / pause |
 | `Shift + Space` | Stop |
-| `Shift + F` | Play the shown playlist: from the track it was left on (marked with a pause icon), otherwise from the top (from a random track with shuffle on). Does nothing on the playlist already playing. In the playlists panel it plays the highlighted playlist instead (see [Playlists panel](#playlists-panel)) |
 | `V` | Mute / unmute |
 | `R` | Repeat: off, playlist, track |
 | `Shift + R` | Shuffle on / off (with shuffle on, a playlist started from the top opens on a random track) |
@@ -34,7 +33,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 
 | Shortcut | Action |
 |---|---|
-| `F` or `Enter` | Play the selected track. On the playlist tabs, or with no track selected (as after switching playlist with `Q` / `E`), play the shown playlist from where it was left (carries on if it is already playing, otherwise from the top) |
+| `F` or `Enter` | Play the selected track. On the playlist tabs, or with no track selected (as after switching playlist with `Q` / `E`), play the shown playlist from where it was left (carries on if it is already playing, otherwise from the top, or from a random track with shuffle on). The track it was left on is marked with a pause icon |
 | `X` or `Delete` | Remove the selected tracks |
 | `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and moving a playlist (with a drag or the playlists panel), newest first. Closing a playlist isn't undone (use `Ctrl + Shift + T`) and clears this history |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
@@ -88,7 +87,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 |---|---|
 | `W` / `S` (`↑` / `↓`) | Move the highlight |
 | `Alt + Shift + W` / `Alt + Shift + S` (`Alt + Shift + ↑` / `↓`) | Move the highlighted playlist up / down (its tab moves left / right) |
-| `F`, `Enter` or `Shift + F` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
+| `F` or `Enter` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
 | `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Shift + T` brings it back) |
 
 ## Focus, view and popups
