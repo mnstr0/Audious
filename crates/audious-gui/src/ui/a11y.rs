@@ -4,11 +4,14 @@
 //! has an id and a `role`. Our widgets add their names and states themselves; this file holds
 //! what several of them share.
 
+use accesskit::{Live, Node, TextPosition, TextSelection};
 use gpui::{
-	AccessibleAction, App, Div, SharedString, Stateful, StatefulInteractiveElement, Toggled, Window,
+	A11ySubtreeBuilder, AccessibleAction, App, Div, InteractiveElement, IntoElement, Role,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled, Window, div, px,
 };
 
 use super::menu::close_open_menu;
+use super::text_edit::TextEdit;
 
 /// Adds [`OnSpokenPress::on_spoken_press`] to elements. (A trait can give a type from another
 /// crate, here GPUI's `Stateful<Div>`, a method of our own.)
@@ -26,6 +29,60 @@ impl OnSpokenPress for Stateful<Div> {
 			handler(window, cx)
 		})
 	}
+}
+
+/// Adds [`SpokenLine::spoken_line`] to elements.
+pub trait SpokenLine {
+	/// Let screen readers read the element as one line of text. For text drawn in pieces or
+	/// with its label beside it; `gpui::text!` is enough for plain text.
+	fn spoken_line(self, text: impl Into<SharedString>) -> Self;
+}
+
+impl SpokenLine for Stateful<Div> {
+	fn spoken_line(self, text: impl Into<SharedString>) -> Self {
+		// A label's text is its value; the systems' screen readers get it as the name.
+		self.role(Role::Label).aria_value(text)
+	}
+}
+
+/// Something invisible that makes a running screen reader say `text` whenever it changes,
+/// once it has finished what it is saying.
+pub fn announcement(id: &'static str, text: impl Into<SharedString>) -> impl IntoElement {
+	div()
+		.id(id)
+		.role(Role::Status)
+		.aria_label(text)
+		.a11y_synthetic_children(|builder| builder.parent_node().set_live(Live::Polite))
+		.absolute()
+		.top_0()
+		.left_0()
+		.size(px(1.))
+}
+
+/// Tells screen readers the text, cursor and selection of a text box, so they can say what is
+/// typed and deleted and what the cursor moves over. On Linux `aria_value` alone isn't passed on.
+pub fn speak_typed_text(edit: &TextEdit, builder: &mut A11ySubtreeBuilder) {
+	let id = builder.synthetic_node_id("typed-text");
+	let mut run = Node::new(Role::TextRun);
+	run.set_value(edit.text());
+	run.set_character_lengths(character_lengths(edit.text()));
+	run.set_word_starts(edit.word_starts());
+	// Added even when the box is empty: the first letter typed is a change to this text.
+	builder.push_child(id, run);
+	let position = |character_index| TextPosition {
+		node: id,
+		character_index,
+	};
+	let (anchor, cursor) = edit.selection_in_characters();
+	builder.parent_node().set_text_selection(TextSelection {
+		anchor: position(anchor),
+		focus: position(cursor),
+	});
+}
+
+/// How many bytes each character of `text` takes up.
+fn character_lengths(text: &str) -> Vec<u8> {
+	text.chars().map(|c| c.len_utf8() as u8).collect()
 }
 
 /// Something on or off, the way screen readers are told it.
@@ -106,6 +163,11 @@ mod tests {
 	fn only_linux_has_the_value_in_the_name() {
 		assert_eq!(name_with_value_in("Preset", "Jazz", true), "Preset: Jazz");
 		assert_eq!(name_with_value_in("Preset", "Jazz", false), "Preset");
+	}
+
+	#[test]
+	fn accented_letters_and_emoji_count_as_one_character() {
+		assert_eq!(character_lengths("aé🎵"), [1, 2, 4]);
 	}
 
 	#[test]

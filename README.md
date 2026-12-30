@@ -46,6 +46,11 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 - A desktop notification with the cover and Pause / Next buttons when the track changes (can be turned off; on macOS it needs `Audious.app`)
 - Resumes where you left off
 
+**Accessibility**
+
+- Works with screen readers, tested with Orca on Linux: buttons, sliders, tabs, menus, settings, the playlist and library, the command palette, pop-up questions, song info, lyrics and what you type are all read out. This is new. VoiceOver on macOS and Narrator on Windows haven't been tried yet, and the About text and the list of shortcuts aren't read out yet
+- **Settings → Accessibility** has switches to announce each new track (for screen readers), to reduce motion, and to keep parts that fold away open
+
 <p align="center">
 	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the release cover across the top, playlist tabs and the track list with the library strip below them, and the now-playing strip with the release cover and bit-perfect output details along the bottom, above the seek bar" width="400">
 </p>
@@ -174,7 +179,7 @@ A Cargo workspace of four crates:
 |---|---|
 | `audious-core` | Decoding and playback engine: `cpal`, `symphonia`, `rubato`, `opusic-sys` (libopus), `alsa` and `zbus` (exclusive mode, Linux), `objc2-core-audio` (exclusive mode, macOS) |
 | `audious-library` | Library scanning, tags, search, playlists, playlist import and export, settings: `lofty`, `walkdir`, `nucleo-matcher`, `serde` |
-| `audious-gui` | Desktop player on `gpui` (from Zed), with our own widget kit in `src/ui/`; `mpris-server` (Linux), `objc2-user-notifications` (macOS) |
+| `audious-gui` | Desktop player on `gpui` (from Zed), with our own widget kit in `src/ui/`; `accesskit` (screen readers), `mpris-server` (Linux), `objc2-user-notifications` (macOS) |
 | `audious-cli` | Terminal player: `clap` |
 
 A few third-party crates are patched locally in [`vendor/`](vendor/README.md). Before sending a change:
@@ -197,6 +202,7 @@ It also includes work from:
 - **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)**: the Background Music effect is a port of Michel Fleur's plugin.
 - **Color themes**, converted from their Zed versions: [Catppuccin](https://github.com/catppuccin/zed), [Dracula](https://github.com/dracula/zed), [Nightfox](https://github.com/cange/nightfox.zed), [Tokyo Night](https://github.com/ssaunderss/zed-tokyo-night) and Zed's own [One Dark and One Light](https://github.com/zed-industries/zed/tree/main/assets/themes/one).
 - **[Lucide](https://lucide.dev)**: most of the icons.
+- **[AccessKit](https://github.com/AccessKit/accesskit)**: passes what is on screen on to screen readers, both through GPUI and directly.
 - **[Natural Earth](https://www.naturalearthdata.com)**: public-domain map data behind the Earth visualizers (land, ice and shallow seas), thinned out by `scripts/gen-earth-land.py`.
 - **[ETOPO 2022](https://doi.org/10.25921/fd45-gt74)** (NOAA National Centers for Environmental Information): the heights of the land, the snow on the highest peaks, the slopes of the ice sheets and the depths of the sea in the Earth visualizers, traced into outlines by `scripts/gen-earth-land.py` and averaged into squares by `scripts/gen-earth-ice.py`.
 - **[Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)** (NASA Earth Observatory images by Reto Stöckli, NASA's Goddard Space Flight Center): the deserts and dry grasslands in the Earth visualizers, traced from its colors by `scripts/gen-earth-land.py`.
@@ -232,7 +238,7 @@ Work from other projects stays under its own licence:
 
 | What | Licence | Where to find it |
 |---|---|---|
-| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS and Windows programs), and the patched crates in `vendor/` (Symphonia, with a fix from [Sonora](https://github.com/sonorahq/sonora)) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
+| Background Music effect (from audacious-plugins), the built-in themes, GPUI, AccessKit's parts from Chromium, Lucide icons, libopus (built into the macOS and Windows programs), and the patched crates in `vendor/` (Symphonia, with a fix from [Sonora](https://github.com/sonorahq/sonora)) | BSD-style, BSD-3-Clause, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
 | Map data for the Earth visualizers, from [Natural Earth](https://www.naturalearthdata.com) | Public domain (no licence terms; credited as a courtesy) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the files it comes from |
 | Heights and depths for the Earth visualizers, from NOAA's [ETOPO 2022](https://doi.org/10.25921/fd45-gt74) | Free to use and redistribute, no warranty (NOAA's terms; citation requested) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the citation and terms in full |
 | Dry land for the Earth visualizers (in `earth_land.rs`), from NASA's [Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/) | Not subject to copyright in the US and free to use, including commercially, without implying NASA's endorsement (NASA's media guidelines; credit asked) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the credit line and the changes made |

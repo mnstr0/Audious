@@ -27,7 +27,7 @@ use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
 	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role, ScrollHandle,
 	SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
-	prelude::FluentBuilder, px,
+	prelude::FluentBuilder, px, text,
 };
 
 use crate::about_dialog;
@@ -1463,8 +1463,14 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 	window.open_dialog(cx, move |dialog, window, cx| {
 		let (confirm, cancel, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
 		let card_name = card.clone();
+		let warning = format!(
+			"Whenever exclusive mode is on, {card} will play at full level and the volume slider \
+			 won't turn it down. Turn your amplifier down before you continue."
+		);
+		let note = "Mute still works. You can turn this off again in Settings.";
 		dialog
 			.title("Fix the volume at 100%?")
+			.spoken_text(format!("{warning} {note}"))
 			.w(scaled_px(460., window))
 			.child(
 				v_flex()
@@ -1474,16 +1480,13 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 					.on_action(move |_: &CloseDialog, window, cx| {
 						return_to_settings(&escape, AUDIO_PAGE, Refocus::FixedVolume, window, cx)
 					})
-					.child(div().text_sm().child(format!(
-						"Whenever exclusive mode is on, {card} will play at full level and the \
-						 volume slider won't turn it down. Turn your amplifier down before you \
-						 continue."
-					)))
+					// `text!` makes text a screen reader can also move to and read by itself.
+					.child(div().text_sm().child(text!(warning)))
 					.child(
 						div()
 							.text_sm()
 							.text_color(cx.theme().muted_foreground)
-							.child("Mute still works. You can turn this off again in Settings."),
+							.child(text!(note)),
 					)
 					.child(
 						button_row()
@@ -1804,8 +1807,13 @@ fn confirm_replaygain_rescan_later(ctx: &Ctx, cx: &mut App) {
 fn confirm_replaygain_rescan(ctx: Ctx, window: &mut Window, cx: &mut App) {
 	window.open_dialog(cx, move |dialog, window, cx| {
 		let (yes, no, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
+		let explanation = "Every track already has ReplayGain values. Rescanning throws away the \
+			values measured by earlier scans and measures every track without ReplayGain tags again.";
+		let note = "If you stop the rescan part-way, tracks it hasn't reached yet play without \
+			ReplayGain until you scan again. Your music files are not changed.";
 		dialog
 			.title("Rescan ReplayGain?")
+			.spoken_text(format!("{explanation} {note}"))
 			.w(scaled_px(460., window))
 			.child(
 				v_flex()
@@ -1820,20 +1828,12 @@ fn confirm_replaygain_rescan(ctx: Ctx, window: &mut Window, cx: &mut App) {
 							cx,
 						)
 					})
-					.child(div().text_sm().child(
-						"Every track already has ReplayGain values. Rescanning throws away the \
-					 values measured by earlier scans and measures every track without \
-					 ReplayGain tags again.",
-					))
+					.child(div().text_sm().child(text!(explanation)))
 					.child(
 						div()
 							.text_sm()
 							.text_color(cx.theme().muted_foreground)
-							.child(
-								"If you stop the rescan part-way, tracks it hasn't reached yet play \
-							 without ReplayGain until you scan again. Your music files are not \
-							 changed.",
-							),
+							.child(text!(note)),
 					)
 					.child(
 						button_row()
@@ -2019,7 +2019,8 @@ fn accessibility_page(ctx: &Ctx) -> SettingPage {
 		SettingGroup::new()
 			.title("General")
 			.item(accessible_mode_item(ctx))
-			.item(reduce_motion_item(ctx)),
+			.item(reduce_motion_item(ctx))
+			.item(announce_tracks_item(ctx)),
 	)
 }
 
@@ -2053,6 +2054,23 @@ fn reduce_motion_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Stops icons pulsing, colors fading and long names sliding, so names that don't fit \
 		 stay cut off. The visualizer keeps moving; hide it if it bothers you.",
+	)
+}
+
+/// The "Announce new tracks" switch, for screen readers (see `Workspace::track_announcement`).
+fn announce_tracks_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Announce new tracks",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.announce_tracks,
+			move |on, cx| update_state(&write, cx, |s| s.settings.announce_tracks = on),
+		),
+	)
+	.description(
+		"Has your screen reader say the title and artist when another track starts. Does \
+		 nothing without a screen reader. If yours already reads notifications, you may hear \
+		 the track twice while track notifications are on.",
 	)
 }
 

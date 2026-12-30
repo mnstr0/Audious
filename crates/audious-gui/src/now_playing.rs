@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics, ToggleMiniPlayer};
 use crate::ui::IconName;
+use crate::ui::a11y::{OnSpokenPress, SpokenLine};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, Corners, h_flex, rems_from_px, v_flex};
 use gpui::{
 	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla, Image,
 	ImageFormat, ImageId, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-	Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-	div, hsla, img, prelude::FluentBuilder, px,
+	Render, RenderImage, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+	Window, div, hsla, img, prelude::FluentBuilder, px, text,
 };
 
 use audious_core::SignalPath;
@@ -584,7 +585,10 @@ fn label_value(
 	cx: &App,
 ) -> impl IntoElement {
 	let theme = cx.theme();
+	let value = value.into();
 	h_flex()
+		.id(label)
+		.spoken_line(format!("{label}: {value}"))
 		.gap_2()
 		.text_xs()
 		.child(
@@ -599,7 +603,7 @@ fn label_value(
 				.min_w_0()
 				.truncate()
 				.when(mono, |d| d.font_family(theme.mono_font_family.clone()))
-				.child(value.into()),
+				.child(value),
 		)
 }
 
@@ -684,7 +688,7 @@ impl Render for NowPlayingPanel {
 				.text_sm()
 				.text_color(theme.muted_foreground)
 				.child(div().text_2xl().child(IconName::Music))
-				.child("Nothing playing")
+				.child(text!("Nothing playing"))
 				.into_any_element();
 		};
 		let info = &now.info;
@@ -696,6 +700,7 @@ impl Render for NowPlayingPanel {
 		let genre = library_track.and_then(|t| t.genre.clone());
 		let size = library_track.map(|t| t.size).filter(|&bytes| bytes > 0);
 		let title = labels.title.unwrap_or_default();
+		let spoken_title = title.clone();
 		let (artist, album) = (labels.artist, labels.album);
 		let playing = s.transport == Transport::Playing;
 
@@ -799,6 +804,12 @@ impl Render for NowPlayingPanel {
 						&fonts,
 					)
 					.id("now-playing-title")
+					.role(Role::Button)
+					.aria_label(spoken_title)
+					.aria_description("Shows the playing track in its playlist")
+					.on_spoken_press(|window, cx| {
+						window.dispatch_action(Box::new(ScrollToPlaying), cx)
+					})
 					.min_w_0()
 					.cursor_pointer()
 					.on_click(|_, window, cx| {
@@ -811,14 +822,24 @@ impl Render for NowPlayingPanel {
 				)),
 			)
 			.when_some(artist, |d, a| {
-				d.child(text_cell(div().text_color(theme.foreground), a, &fonts))
+				let spoken = format!("Artist: {a}");
+				d.child(
+					text_cell(div().text_color(theme.foreground), a, &fonts)
+						.id("now-playing-artist")
+						.spoken_line(spoken),
+				)
 			})
 			.when_some(album, |d, a| {
-				d.child(text_cell(
-					div().text_sm().text_color(theme.muted_foreground),
-					a,
-					&fonts,
-				))
+				let spoken = format!("Release: {a}");
+				d.child(
+					text_cell(
+						div().text_sm().text_color(theme.muted_foreground),
+						a,
+						&fonts,
+					)
+					.id("now-playing-release")
+					.spoken_line(spoken),
+				)
 			});
 
 		// The signal-path line, colored by `path_color`; hovering it shows every audio detail.
@@ -831,6 +852,8 @@ impl Render for NowPlayingPanel {
 			.into_iter()
 			.map(|part| div().flex_shrink_0().child(part));
 		let path_row = h_flex()
+			.id("now-playing-path")
+			.spoken_line(format!("Path: {}", now.path))
 			.gap_2()
 			.items_start()
 			.text_xs()
@@ -894,6 +917,9 @@ impl Render for NowPlayingPanel {
 
 		match self.shape {
 			PanelShape::Column { .. } => v_flex()
+				.id("now-playing")
+				.role(Role::Group)
+				.aria_label("Now playing")
 				.size_full()
 				.px_3()
 				.gap_3()
@@ -911,6 +937,9 @@ impl Render for NowPlayingPanel {
 				)
 				.into_any_element(),
 			PanelShape::Strip { .. } => h_flex()
+				.id("now-playing")
+				.role(Role::Group)
+				.aria_label("Now playing")
 				.size_full()
 				.px_3()
 				.py_3()

@@ -6,7 +6,8 @@ built with, work from the projects below, each under its own licence. This file 
 taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
 visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit,
 ESA's Hipparcos Catalogue and JPL's planet positions), the crates patched in `vendor/`,
-libopus (built into the macOS and Windows programs), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
+libopus (built into the macOS and Windows programs), the parts of AccessKit that come from
+Chromium, and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
 (run it after changing dependencies). Include both files when handing out a build.
@@ -139,6 +140,45 @@ limitations under the License.
 ```
 
 The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
+
+## AccessKit (parts from Chromium)
+
+[AccessKit](https://github.com/AccessKit/accesskit) passes what is on screen on to screen
+readers. GPUI is built on it, and Audious also uses it directly. AccessKit itself is by the
+AccessKit contributors, under the MIT licence or Apache-2.0 (see
+[`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md)). Significant parts of it are derived from
+Chromium, under the BSD-3-Clause licence below. A copy is in
+`crates/audious-gui/assets/licences/LICENSE-accesskit-chromium`. Used unmodified.
+
+```
+Copyright 2015 The Chromium Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## libopus (built into the macOS and Windows programs)
 

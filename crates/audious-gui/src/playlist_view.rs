@@ -1696,7 +1696,11 @@ impl PlaylistView {
 								// Pressing in the field places the cursor; it shouldn't also
 								// pick up the tab for dragging or count as a click on the tab.
 								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-								.child(Input::new(&rename.input).small()),
+								.child(
+									Input::new(&rename.input)
+										.small()
+										.spoken_hint(Some("Playlist name")),
+								),
 						)
 					}
 					None => {

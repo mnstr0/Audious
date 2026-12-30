@@ -54,7 +54,9 @@ const ZED_URL: &str = "https://github.com/zed-industries/zed";
 const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
-	panels that dock, a command palette (F1) and quick search.";
+	panels that dock, a command palette (F1) and quick search. The Accessible mode setting is \
+	modelled on Zed's. Screen readers are supported through AccessKit \
+	(https://github.com/AccessKit/accesskit), the library GPUI uses for that.";
 
 const INSPIRED_HEADING: &str = "Inspired by";
 
@@ -298,7 +300,8 @@ const LICENCES_TITLE: &str = "Licences";
 const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
-	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS and Windows programs (Copyright 2001-2023 Xiph.Org and \
+	Industries, Inc., Apache-2.0), AccessKit (MIT or Apache-2.0, \
+	with parts from Chromium, Copyright 2015 The Chromium Authors, BSD-3-Clause), Lucide icons (ISC), libopus in the macOS and Windows programs (Copyright 2001-2023 Xiph.Org and \
 	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher, option-ext and dwrote \
 	(MPL-2.0; their source, with Audious's changes to three Symphonia crates, one of them a fix \
 	from Sonora, is linked in the licence texts). Full notices:";
@@ -336,6 +339,14 @@ const NOTICES: &[Notice] = &[
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",
 		licence: include_str!("../assets/licences/LICENSE-gpui"),
+	},
+	Notice {
+		name: "AccessKit (parts from Chromium)",
+		credit: "Copyright 2015 The Chromium Authors. AccessKit passes what is on screen on to \
+			screen readers. It is by the AccessKit contributors, under the MIT licence or \
+			Apache-2.0, and significant parts of it are derived from Chromium, under the licence \
+			below. https://github.com/AccessKit/accesskit",
+		licence: include_str!("../assets/licences/LICENSE-accesskit-chromium"),
 	},
 	Notice {
 		name: "Lucide icons",
@@ -1201,7 +1212,13 @@ mod tests {
 			);
 		}
 		let names: Vec<&str> = NOTICES.iter().map(|n| n.name).collect();
-		for name in ["audacious-plugins", "GPUI", "Lucide", "Symphonia"] {
+		for name in [
+			"audacious-plugins",
+			"GPUI",
+			"AccessKit",
+			"Lucide",
+			"Symphonia",
+		] {
 			assert!(
 				names.iter().any(|n| n.contains(name)),
 				"{name} is not credited"
@@ -1233,6 +1250,7 @@ mod tests {
 		for name in [
 			"Background Music",
 			"GPUI",
+			"AccessKit",
 			"Lucide",
 			"libopus",
 			"Symphonia",

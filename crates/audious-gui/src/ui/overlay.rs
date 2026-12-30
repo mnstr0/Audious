@@ -335,6 +335,7 @@ impl Overlay {
 					.id("dialog")
 					.role(Role::Dialog)
 					.when_some(dialog.title.clone(), |d, title| d.aria_label(title))
+					.when_some(dialog.spoken_text, |d, text| d.aria_description(text))
 					.key_context(DIALOG_CONTEXT)
 					.track_focus(&self.focus)
 					.on_action(cx.listener(|this, _: &CloseDialog, window, cx| {

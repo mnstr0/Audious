@@ -5,15 +5,16 @@ use crate::ui::keys::bind;
 use std::sync::Arc;
 
 use crate::state_update::update_state;
+use crate::ui::a11y::{OnSpokenPress, joined};
 use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::{ActiveTheme, Corners, h_flex, v_flex};
 use audious_library::settings::VisualizerPreset;
 use audious_library::{Index, Release, Searcher};
 use gpui::{
-	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-	FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyContext, ParentElement, Render,
-	ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, actions,
-	div, prelude::FluentBuilder, px,
+	Action, App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle,
+	Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyContext,
+	ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+	StyledText, Window, actions, div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::{ApplyOutputSettings, palette_commands};
@@ -50,6 +51,17 @@ struct Item {
 	/// The item is the one in use now: a "current" tag in the accent color goes before `detail`.
 	current: bool,
 	kind: ItemKind,
+}
+
+impl Item {
+	/// What a screen reader reads out for the row: "Nord, current, dark".
+	fn spoken(&self) -> String {
+		joined(&[
+			&self.label,
+			if self.current { "current" } else { "" },
+			self.detail.as_deref().unwrap_or_default(),
+		])
+	}
 }
 
 enum ItemKind {
@@ -501,6 +513,12 @@ impl Palette {
 		cx.emit(DismissEvent);
 	}
 
+	/// Row `i` was clicked, or pressed by a screen reader: choose it.
+	fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
+		self.selected = i;
+		self.confirm(false, cx);
+	}
+
 	fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
 		if self.items.is_empty() {
 			return;
@@ -678,13 +696,26 @@ impl Render for Palette {
 		let fonts = ScriptFonts::current(cx);
 		let list = v_flex()
 			.id("palette-items")
+			.role(Role::ListBox)
+			.aria_label("Results")
+			.aria_size_of_set(self.items.len())
 			.max_h(px(420. - 8.))
 			.overflow_y_scroll()
 			.track_scroll(&self.scroll)
 			.children(self.items.iter().enumerate().map(|(i, item)| {
 				let selected = i == self.selected;
+				let palette = cx.entity();
 				h_flex()
-					.id(("palette-item", i))
+					// The label is part of the id, so when typing puts another result in this row,
+					// screen readers see a new row and read it out.
+					.id((ElementId::from(("palette-item", i)), item.label.clone()))
+					.role(Role::ListBoxOption)
+					.aria_label(item.spoken())
+					.aria_selected(selected)
+					.aria_position_in_set(i)
+					// The search box keeps the keyboard focus and the arrow keys move this highlight.
+					.when(selected, |d| d.aria_active_descendant())
+					.on_spoken_press(move |_, cx| palette.update(cx, |this, cx| this.pick(i, cx)))
 					.mx_1()
 					.px_2()
 					.py_1()
@@ -726,10 +757,7 @@ impl Render for Palette {
 							this.hover_item(i, cx);
 						}
 					}))
-					.on_click(cx.listener(move |this, _, _, cx| {
-						this.selected = i;
-						this.confirm(false, cx);
-					}))
+					.on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
 			}));
 
 		let empty_hint = match self.mode {
@@ -751,6 +779,8 @@ impl Render for Palette {
 			}
 			_ => None,
 		};
+
+		let has_items = !self.items.is_empty();
 
 		// F and Space play the highlighted release only after the arrow keys moved into the list.
 		let mut key_context = KeyContext::default();
@@ -786,33 +816,58 @@ impl Render for Palette {
 				this.confirm(false, cx);
 			}))
 			.child(
-				div()
-					.p_2()
-					.border_b_1()
-					.border_color(theme.border)
-					.child(Input::new(&self.input).appearance(false)),
+				Input::new(&self.input)
+					.appearance(false)
+					.spoken_hint(empty_hint)
+					// The results go inside the search box's element, so screen readers can follow
+					// the highlight (see `surrounded_by`).
+					.surrounded_by(move |field| {
+						v_flex()
+							.child(
+								div()
+									.p_2()
+									.border_b_1()
+									.border_color(theme.border)
+									.child(field),
+							)
+							// The padding sits outside the scrolling list, so a row the arrow keys
+							// scroll to keeps a little room from the edge instead of sitting flush
+							// against it.
+							.when(has_items, |d| d.child(div().py_1().child(list)))
+							.when_some(empty_hint, |d, hint| {
+								d.child(
+									div()
+										.px_3()
+										.py_2()
+										.text_sm()
+										.text_color(theme.muted_foreground)
+										.child(hint),
+								)
+							})
+							.into_any_element()
+					}),
 			)
-			// The padding sits outside the scrolling list, so a row the arrow keys scroll to
-			// keeps a little room from the edge instead of sitting flush against it.
-			.when(!self.items.is_empty(), |d| {
-				d.child(div().py_1().child(list))
-			})
-			.when_some(empty_hint, |d, hint| {
-				d.child(
-					div()
-						.px_3()
-						.py_2()
-						.text_sm()
-						.text_color(theme.muted_foreground)
-						.child(hint),
-				)
-			})
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_row_is_read_out_with_its_details() {
+		let mut item = Item {
+			label: "Nord".into(),
+			highlights: Vec::new(),
+			detail: Some("dark".into()),
+			current: true,
+			kind: ItemKind::Theme(0),
+		};
+		assert_eq!(item.spoken(), "Nord, current, dark");
+		item.current = false;
+		item.detail = None;
+		assert_eq!(item.spoken(), "Nord");
+	}
 
 	#[test]
 	fn card_labels_show_the_id_only_where_it_is_short() {

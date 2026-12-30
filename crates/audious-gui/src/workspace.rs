@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
-use crate::ui::a11y::name_with_value;
+use crate::ui::a11y::{SpokenLine, announcement, joined, name_with_value};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
@@ -1105,6 +1105,20 @@ impl Workspace {
 			})
 	}
 
+	/// What a screen reader says when another track starts ("Around the World by Daft Punk"),
+	/// if that is turned on in Settings and something is playing.
+	fn track_announcement(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+		let s = self.state.read(cx);
+		let labels = s.now_labels().filter(|_| s.settings.announce_tracks)?;
+		// Nothing to say for a file without a title.
+		let title = labels.title.filter(|title| !title.is_empty())?;
+		let text = match labels.artist {
+			Some(artist) => format!("{title} by {artist}"),
+			None => title,
+		};
+		Some(announcement("track-announcement", text))
+	}
+
 	/// The row under the menus: transport buttons, shuffle/repeat, the playing track, volume.
 	fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
@@ -1534,6 +1548,7 @@ impl Workspace {
 				d.child(
 					div()
 						.id("status-signal-path")
+						.spoken_line(text.trim_start_matches("● ").to_string())
 						.font_family(theme.mono_font_family.clone())
 						.min_w_0()
 						.truncate()
@@ -1569,7 +1584,9 @@ impl Workspace {
 						})),
 				)
 			})
-			.when_some(playlist_info, |d, t| d.child(t))
+			.when_some(playlist_info, |d, t| {
+				d.child(div().id("status-playlist").spoken_line(t.clone()).child(t))
+			})
 			.child(output_button)
 			.when(exclusive_output_supported(), |d| {
 				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
@@ -2048,7 +2065,20 @@ impl Workspace {
 			.and_then(|t| t.year);
 		// Lines too long for the window slide, starting over with each track.
 		let slide_from = self.card.slide_started(now);
-		let details = v_flex().flex_1().min_w_0().gap_0p5();
+		let spoken = match &labels {
+			None => "Nothing playing".to_string(),
+			Some(labels) => joined(&[
+				labels.title.as_deref().unwrap_or_default(),
+				labels.artist.as_deref().unwrap_or_default(),
+				labels.album.as_deref().unwrap_or_default(),
+			]),
+		};
+		let details = v_flex()
+			.id("mini-details")
+			.spoken_line(spoken)
+			.flex_1()
+			.min_w_0()
+			.gap_0p5();
 		let details = match labels {
 			None => details.child(
 				div()
@@ -3811,6 +3841,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
 			.child(self.render_alt_scroll_seek())
+			.children(self.track_announcement(cx))
 			.children(contents)
 			.when(full_visualizer, |d| {
 				d.child(self.render_full_visualizer(window, cx))

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use audious_library::lyrics::{self, Lyrics, LyricsSource};
 use gpui::{
 	AnyElement, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-	Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, point, px,
+	Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, point, px, text,
 };
 
 use crate::state::AppState;
@@ -249,7 +249,9 @@ impl Render for LyricsView {
 					// A blank line between verses.
 					return div().h(px(12.)).into_any_element();
 				}
-				let line_div = div().child(line.text.clone());
+				// Named by its number, as a song can repeat a line.
+				let words = text!(id = ("lyrics-line", index), line.text.clone());
+				let line_div = div().child(words);
 				if !synced {
 					return line_div.into_any_element();
 				}
@@ -272,7 +274,7 @@ impl Render for LyricsView {
 					// The note about where the lyrics came from is part of the app, not the song.
 					.font_family(theme.font_family.clone())
 					.text_color(theme.muted_foreground)
-					.child(format!("Lyrics {}", describe_source(&found.source)))
+					.child(text!(format!("Lyrics {}", describe_source(&found.source))))
 					.into_any_element(),
 			);
 		}
@@ -317,6 +319,8 @@ impl Render for LyricsView {
 		// inside it). Clicks fall through to the cover, which shows the cover again.
 		div()
 			.id("lyrics")
+			.role(Role::Group)
+			.aria_label("Lyrics")
 			.absolute()
 			.top_0()
 			.left_0()

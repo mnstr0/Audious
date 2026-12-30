@@ -14,14 +14,15 @@
 use std::ops::Range;
 
 use gpui::{
-	App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
-	Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-	InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-	PaintQuad, ParentElement, Pixels, Point, Render, RenderOnce, Role, ShapedLine, SharedString,
-	StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window,
-	actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
+	AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId,
+	ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+	GlobalElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+	MouseMoveEvent, PaintQuad, ParentElement, Pixels, Point, Render, RenderOnce, Role, ShapedLine,
+	SharedString, StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection,
+	UnderlineStyle, Window, actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 
+use super::a11y::speak_typed_text;
 use super::button::Button;
 use super::keys::bind;
 use super::text_edit::TextEdit;
@@ -140,6 +141,10 @@ pub struct InputState {
 	selecting: bool,
 	/// How the field is drawn, set by [`Input`].
 	look: Look,
+	/// Extra text for screen readers, set by [`Input::spoken_hint`].
+	spoken_hint: Option<SharedString>,
+	/// What to draw around the field, set by [`Input::surrounded_by`] each time it is drawn.
+	surroundings: Option<Surroundings>,
 }
 
 impl EventEmitter<InputEvent> for InputState {}
@@ -162,6 +167,8 @@ impl InputState {
 			scroll_x: px(0.),
 			selecting: false,
 			look: Look::default(),
+			spoken_hint: None,
+			surroundings: None,
 		}
 	}
 
@@ -601,7 +608,13 @@ impl Default for Look {
 pub struct Input {
 	state: Entity<InputState>,
 	look: Look,
+	spoken_hint: Option<SharedString>,
+	surroundings: Option<Surroundings>,
 }
+
+/// Takes the drawn field and returns it with other things around it. `Box<dyn FnOnce…>` holds
+/// any function of that shape, to be called once.
+type Surroundings = Box<dyn FnOnce(AnyElement) -> AnyElement>;
 
 impl Input {
 	/// A field showing `state`, with a border and background.
@@ -609,6 +622,8 @@ impl Input {
 		Self {
 			state: state.clone(),
 			look: Look::default(),
+			spoken_hint: None,
+			surroundings: None,
 		}
 	}
 
@@ -629,12 +644,31 @@ impl Input {
 		self.look.appearance = appearance;
 		self
 	}
+
+	/// Extra text a screen reader reads after the field's name, such as "No matches".
+	pub fn spoken_hint(mut self, hint: Option<impl Into<SharedString>>) -> Self {
+		self.spoken_hint = hint.map(Into::into);
+		self
+	}
+
+	/// Draw the field together with the list it searches: `layout` gets the field and returns
+	/// both. For a list whose highlight moves while the keyboard stays in the field. Screen
+	/// readers follow that highlight only if the list is inside what has the keyboard.
+	pub fn surrounded_by(
+		mut self,
+		layout: impl FnOnce(AnyElement) -> AnyElement + 'static,
+	) -> Self {
+		self.surroundings = Some(Box::new(layout));
+		self
+	}
 }
 
 impl RenderOnce for Input {
 	fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let look = self.look;
 		self.state.update(cx, |state, cx| {
+			state.spoken_hint = self.spoken_hint;
+			state.surroundings = self.surroundings;
 			if state.look != look {
 				state.look = look;
 				cx.notify();
@@ -663,13 +697,7 @@ impl Render for InputState {
 		let focused = self.focus.is_focused(window);
 		let has_text = !self.value().is_empty();
 
-		h_flex()
-			.id(("text-input", cx.entity_id()))
-			.role(Role::TextInput)
-			.aria_label(self.placeholder.clone())
-			.aria_value(self.value().to_string())
-			.key_context(INPUT_CONTEXT)
-			.track_focus(&self.focus)
+		let field = h_flex()
 			.cursor(CursorStyle::IBeam)
 			.w_full()
 			.gap_1()
@@ -688,6 +716,48 @@ impl Render for InputState {
 					.border_1()
 					.border_color(if focused { theme.primary } else { theme.border })
 			})
+			// Mouse: click to place the cursor, drag to select, double-click to select all.
+			.on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+			.on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+			.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+			.on_mouse_move(cx.listener(Self::on_mouse_move))
+			.child(
+				div()
+					.flex_1()
+					.min_w_0()
+					.child(TextElement { input: cx.entity() }),
+			)
+			.when(look.cleanable && has_text, |d| {
+				d.child(
+					Button::new(("clear-input", cx.entity_id()))
+						.icon(IconName::Close)
+						.ghost()
+						.xsmall()
+						.spoken_name("Clear the text")
+						.on_click(cx.listener(|this, _, window, cx| {
+							this.edit_and_report(cx, |e| e.set_text(""));
+							window.focus(&this.focus, cx);
+						})),
+				)
+			});
+		let content = match self.surroundings.take() {
+			Some(surround) => surround(field.into_any_element()),
+			None => field.into_any_element(),
+		};
+
+		let edit = self.edit.clone();
+
+		// The part that has the keyboard.
+		div()
+			.id(("text-input", cx.entity_id()))
+			.role(Role::TextInput)
+			.aria_label(self.placeholder.clone())
+			.aria_value(self.value().to_string())
+			.a11y_synthetic_children(move |builder| speak_typed_text(&edit, builder))
+			.when_some(self.spoken_hint.clone(), |d, hint| d.aria_description(hint))
+			.key_context(INPUT_CONTEXT)
+			.track_focus(&self.focus)
+			.w_full()
 			// Editing keys: each runs one TextEdit rule.
 			.on_action(Self::edit_on::<Backspace>(cx, TextEdit::backspace))
 			.on_action(Self::edit_on::<Delete>(cx, TextEdit::delete))
@@ -726,30 +796,7 @@ impl Render for InputState {
 				cx.emit(InputEvent::PressEnter { secondary: true })
 			}))
 			.on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(InputEvent::Escape)))
-			// Mouse: click to place the cursor, drag to select, double-click to select all.
-			.on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-			.on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-			.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-			.on_mouse_move(cx.listener(Self::on_mouse_move))
-			.child(
-				div()
-					.flex_1()
-					.min_w_0()
-					.child(TextElement { input: cx.entity() }),
-			)
-			.when(look.cleanable && has_text, |d| {
-				d.child(
-					Button::new(("clear-input", cx.entity_id()))
-						.icon(IconName::Close)
-						.ghost()
-						.xsmall()
-						.spoken_name("Clear the text")
-						.on_click(cx.listener(|this, _, window, cx| {
-							this.edit_and_report(cx, |e| e.set_text(""));
-							window.focus(&this.focus, cx);
-						})),
-				)
-			})
+			.child(content)
 	}
 }
 

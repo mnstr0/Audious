@@ -57,6 +57,8 @@ pub struct Settings {
 	/// Stop decorative movement in the interface: fades, pulsing icons and sliding text. The
 	/// visualizers keep moving. Off by default.
 	pub reduce_motion: bool,
+	/// Have a running screen reader say each new track's title and artist. Off by default.
+	pub announce_tracks: bool,
 	pub repeat: Repeat,
 	/// How many recently played tracks the history keeps.
 	pub history_limit: usize,
@@ -778,6 +780,7 @@ impl Default for Settings {
 			true_shuffle: false,
 			accessible_mode: false,
 			reduce_motion: false,
+			announce_tracks: false,
 			repeat: Repeat::Off,
 			history_limit: crate::history::DEFAULT_HISTORY_LIMIT,
 			replay_gain: ReplayGain::Off,
@@ -1241,6 +1244,15 @@ mod tests {
 		assert!(!older.reduce_motion);
 		let on: Settings = serde_json::from_str(r#"{"reduce_motion": true}"#).unwrap();
 		assert!(on.reduce_motion);
+	}
+
+	#[test]
+	fn announcing_tracks_is_off_by_default_and_in_older_files() {
+		assert!(!Settings::default().announce_tracks);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(!older.announce_tracks);
+		let on: Settings = serde_json::from_str(r#"{"announce_tracks": true}"#).unwrap();
+		assert!(on.announce_tracks);
 	}
 
 	#[test]

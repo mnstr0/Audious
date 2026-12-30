@@ -604,6 +604,7 @@ dependencies = [
 name = "audious-gui"
 version = "0.1.9"
 dependencies = [
+ "accesskit",
  "anyhow",
  "audious-core",
  "audious-library",
