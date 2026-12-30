@@ -17,9 +17,9 @@ use gpui::{
 	App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
 	Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
 	InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-	PaintQuad, ParentElement, Pixels, Point, Render, RenderOnce, ShapedLine, SharedString, Style,
-	Styled, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
-	prelude::FluentBuilder, px, relative, size,
+	PaintQuad, ParentElement, Pixels, Point, Render, RenderOnce, Role, ShapedLine, SharedString,
+	StatefulInteractiveElement, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window,
+	actions, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 
 use super::button::Button;
@@ -665,6 +665,9 @@ impl Render for InputState {
 
 		h_flex()
 			.id(("text-input", cx.entity_id()))
+			.role(Role::TextInput)
+			.aria_label(self.placeholder.clone())
+			.aria_value(self.value().to_string())
 			.key_context(INPUT_CONTEXT)
 			.track_focus(&self.focus)
 			.cursor(CursorStyle::IBeam)
@@ -740,6 +743,7 @@ impl Render for InputState {
 						.icon(IconName::Close)
 						.ghost()
 						.xsmall()
+						.spoken_name("Clear the text")
 						.on_click(cx.listener(|this, _, window, cx| {
 							this.edit_and_report(cx, |e| e.set_text(""));
 							window.focus(&this.focus, cx);

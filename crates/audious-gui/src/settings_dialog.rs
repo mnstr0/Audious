@@ -13,6 +13,7 @@ use crate::sound_server::exclusive_output_supported;
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
+use crate::ui::a11y::toggled;
 use crate::ui::button::{Button, button_row, pressable};
 use crate::ui::notification::Notification;
 use crate::ui::overlay::CloseDialog;
@@ -24,9 +25,9 @@ use crate::ui::{ActiveTheme, Corners, Icon, Swatches, h_flex, v_flex};
 use crate::ui::{rems_from_px, scaled_px};
 use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
-	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, SharedString,
-	Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
-	px,
+	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role, ScrollHandle,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+	prelude::FluentBuilder, px,
 };
 
 use crate::about_dialog;
@@ -365,6 +366,7 @@ fn retro_interface_item(ctx: &Ctx) -> SettingItem {
 /// The row of swatches that draws the retro interface in one color instead of the theme's.
 fn retro_ink_item(ctx: &Ctx) -> SettingItem {
 	let (read, select, step) = (ctx.state.clone(), ctx.clone(), ctx.clone());
+	let spoken = ctx.state.clone();
 	SettingItem::new(
 		"Color",
 		SettingField::render(move |_, cx| {
@@ -385,6 +387,10 @@ fn retro_ink_item(ctx: &Ctx) -> SettingItem {
 		}),
 	)
 	.description("One color on black. To use a theme's colors instead, choose a theme above.")
+	.spoken_value(move |cx| match spoken.read(cx).settings.retro_ink {
+		Some(ink) => ink.label().into(),
+		None => "The theme's colors".into(),
+	})
 	// Left and Right pick the previous or next color when the row has keyboard focus.
 	.on_step(move |forward, cx| {
 		change_retro(&step, cx, |settings| {
@@ -446,6 +452,7 @@ fn change_retro(ctx: &Ctx, cx: &mut App, change: impl FnOnce(&mut AppSettings)) 
 /// has a ring.
 fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 	let (read, step) = (ctx.state.clone(), ctx.state.clone());
+	let spoken = ctx.state.clone();
 	SettingItem::new(
 		"Magnification",
 		SettingField::render(move |_, cx| {
@@ -460,6 +467,7 @@ fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 						.outline()
 						.small()
 						.selected(scale == current)
+						.toggled(scale == current)
 						.when(scale == 1.0, |b| b.tooltip("Normal size"))
 						.on_click(move |_, _, cx| {
 							update_state(&state, cx, |s| {
@@ -472,6 +480,7 @@ fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Makes text, buttons and lists bigger, for high-resolution screens or easier reading.",
 	)
+	.spoken_value(move |cx| ui_scale_label(spoken.read(cx).settings.ui_scale()).into())
 	// Left and Right pick the next smaller or bigger size when the row has keyboard focus.
 	.on_step(move |bigger, cx| {
 		update_state(&step, cx, |s| {
@@ -580,6 +589,13 @@ fn theme_row(
 	let name = choice.name.clone();
 	let row = h_flex()
 		.id(("theme-row", index))
+		.role(Role::RadioButton)
+		.aria_label(format!(
+			"{}, {}",
+			choice.name,
+			if choice.dark { "dark" } else { "light" }
+		))
+		.aria_toggled(toggled(picked))
 		.w_full()
 		.gap_2()
 		.px_2()
@@ -768,6 +784,7 @@ fn corner_label(corner: ScreenCorner) -> &'static str {
 /// that opens the desktop's color picker.
 fn blur_scope_color_item(ctx: &Ctx) -> SettingItem {
 	let (read, step) = (ctx.state.clone(), ctx.state.clone());
+	let spoken = ctx.state.clone();
 	SettingItem::new(
 		"Color",
 		SettingField::render(move |_, cx| {
@@ -801,6 +818,7 @@ fn blur_scope_color_item(ctx: &Ctx) -> SettingItem {
 		}),
 	)
 	.description("The waveform's color. The background is always black.")
+	.spoken_value(move |cx| spoken.read(cx).settings.blur_scope_color.label().into())
 	// Left and Right pick the previous or next color when the row has keyboard focus.
 	.on_step(move |forward, cx| {
 		update_state(&step, cx, |s| s.settings.step_blur_scope_color(forward))
@@ -1902,6 +1920,7 @@ fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 						.ghost()
 						.xsmall()
 						.tooltip("Remove this folder from the library")
+						.spoken_name(format!("Remove {}", folder.display()))
 						.on_click(move |_, _, cx| remove_music_folder(&state, index, cx)),
 				)
 		}))
@@ -2017,7 +2036,7 @@ fn accessible_mode_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Keeps parts of the interface that normally fold away open and reachable with the \
 		 keyboard. For now this keeps every section of the Settings sidebar open. Screen \
-		 readers can't read Audious yet.",
+		 reader support doesn't need this switch, but it is new and still being tested.",
 	)
 }
 
@@ -2123,7 +2142,7 @@ fn dim_strength_label(strength: f32) -> &'static str {
 
 fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
 	let (state, dim_slider) = (ctx.state.clone(), ctx.dim_slider.clone());
-	let slider = dim_slider.clone();
+	let (slider, spoken) = (dim_slider.clone(), dim_slider.clone());
 	SettingItem::new(
 		"Intensity",
 		SettingField::render(move |_, cx| {
@@ -2155,6 +2174,7 @@ fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
 		}),
 	)
 	.description("Weak, medium or strong: how dark the window gets while it is dimmed.")
+	.spoken_value(move |cx| dim_strength_label(spoken.read(cx).value()).into())
 	// Left and Right nudge the slider when the row has keyboard focus.
 	.on_step(move |up, cx| slider.update(cx, |slider, cx| slider.nudge(up, cx)))
 }

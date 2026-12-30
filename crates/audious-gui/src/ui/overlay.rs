@@ -13,9 +13,9 @@ use std::time::Duration;
 use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
 	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
-	ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled, WeakEntity,
-	Window, WindowId, actions, anchored, div, hsla, pattern_slash, point, prelude::FluentBuilder,
-	px, relative, rems,
+	ParentElement, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled,
+	WeakEntity, Window, WindowId, actions, anchored, div, hsla, pattern_slash, point,
+	prelude::FluentBuilder, px, relative, rems,
 };
 
 use super::button::Button;
@@ -333,6 +333,8 @@ impl Overlay {
 			.child(
 				v_flex()
 					.id("dialog")
+					.role(Role::Dialog)
+					.when_some(dialog.title.clone(), |d, title| d.aria_label(title))
 					.key_context(DIALOG_CONTEXT)
 					.track_focus(&self.focus)
 					.on_action(cx.listener(|this, _: &CloseDialog, window, cx| {
@@ -443,6 +445,8 @@ impl Overlay {
 				let id = *id;
 				h_flex()
 					.id(("notification", id as usize))
+					.role(Role::Alert)
+					.aria_label(note.message.clone())
 					.w_full()
 					.max_w(rems_from_px(NOTIFICATION_WIDTH))
 					.occlude()
@@ -471,6 +475,7 @@ impl Overlay {
 							.icon(IconName::Close)
 							.ghost()
 							.xsmall()
+							.spoken_name("Dismiss notification")
 							.on_click(cx.listener(move |this, _, _, cx| this.dismiss(id, cx))),
 					)
 			}))

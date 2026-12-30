@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
+use crate::ui::a11y::{OnSpokenPress, joined};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
@@ -21,7 +22,7 @@ use crate::ui::{Icon, IconName};
 use gpui::{
 	Anchor, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, DispatchPhase, Entity,
 	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Role,
 	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
 	UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
 	prelude::FluentBuilder, px, relative, uniform_list, white,
@@ -408,6 +409,26 @@ fn row_text(s: &AppState, path: &std::path::Path) -> RowText {
 	}
 }
 
+/// What a screen reader says for a row: what it shows, and whether it is the playing track
+/// (`marked` and `transport` are as in [`track_row`]) or can't be played.
+fn spoken_row(text: &RowText, marked: bool, transport: Transport, unavailable: bool) -> String {
+	let status = match (marked, transport) {
+		(false, _) => "",
+		(true, Transport::Playing) => "playing",
+		(true, Transport::Paused) => "paused",
+		(true, Transport::Stopped) => "stopped",
+	};
+	let unavailable = if unavailable { "unavailable" } else { "" };
+	joined(&[
+		&text.title,
+		&text.artist,
+		&text.album,
+		&text.length,
+		status,
+		unavailable,
+	])
+}
+
 /// A disc or track number for its column: `3`, or empty when the file has no such tag.
 fn tag_number(n: Option<u32>) -> SharedString {
 	n.map(|n| n.to_string()).unwrap_or_default().into()
@@ -424,10 +445,9 @@ const SORT_MENU_COLUMNS: [Column; 7] = [
 	Column::Length,
 ];
 
-/// A column's entry in the sort menu, with an arrow if the playlist is sorted by it. Picking
-/// the entry does what clicking the column's header does.
-fn sort_menu_label(column: Column, sort: Option<(Column, bool)>) -> String {
-	let name = match column {
+/// A column's name in words, for the sort menu and for screen readers.
+fn column_name(column: Column) -> &'static str {
+	match column {
 		Column::Number => "Row number",
 		Column::Title => "Title",
 		Column::Artist => "Artist",
@@ -435,7 +455,23 @@ fn sort_menu_label(column: Column, sort: Option<(Column, bool)>) -> String {
 		Column::Disc => "Disc",
 		Column::Track => "Track",
 		Column::Length => "Length",
+	}
+}
+
+/// What a screen reader says for a column's header, e.g. "Sort by Title, ascending".
+fn spoken_header(column: Column, sort: Option<(Column, bool)>) -> String {
+	let order = match sort {
+		Some((c, true)) if c == column => "ascending",
+		Some((c, false)) if c == column => "descending",
+		_ => "",
 	};
+	joined(&[&format!("Sort by {}", column_name(column)), order])
+}
+
+/// A column's entry in the sort menu, with an arrow if the playlist is sorted by it. Picking
+/// the entry does what clicking the column's header does.
+fn sort_menu_label(column: Column, sort: Option<(Column, bool)>) -> String {
+	let name = column_name(column);
 	match sort {
 		Some((c, true)) if c == column => format!("{name} ↑"),
 		Some((c, false)) if c == column => format!("{name} ↓"),
@@ -843,8 +879,7 @@ impl PlaylistView {
 			_ => 1,
 		};
 		if clicks >= 2 {
-			let playlist = self.state.read(cx).session.active;
-			update_state(&self.state, cx, |s| s.play_playlist(playlist, row));
+			self.play_row(row, cx);
 			return;
 		}
 		let m = event.modifiers();
@@ -1263,6 +1298,7 @@ impl PlaylistView {
 		let view = cx.entity().downgrade();
 		let sort = self.sort;
 		let menu = open_menu(true, window, cx, move |menu, _, _| {
+			let menu = menu.spoken_name("Sort by");
 			let menu = SORT_MENU_COLUMNS.into_iter().fold(menu, |menu, column| {
 				let view = view.clone();
 				menu.item(
@@ -1420,6 +1456,11 @@ impl PlaylistView {
 		let Some(row) = self.cursor.or(self.selection.first().copied()) else {
 			return;
 		};
+		self.play_row(row, cx);
+	}
+
+	/// Play the shown playlist from `row`.
+	fn play_row(&mut self, row: usize, cx: &mut Context<Self>) {
 		let playlist = self.state.read(cx).session.active;
 		update_state(&self.state, cx, |s| s.play_playlist(playlist, row));
 	}
@@ -1609,6 +1650,7 @@ impl PlaylistView {
 					.icon(IconName::Close)
 					.custom(close_button_colors)
 					.xsmall()
+					.spoken_name(format!("Close {}", p.name))
 					// Pressing the close button shouldn't also pick up the tab for dragging.
 					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.on_click(cx.listener(move |this, _, _, cx| {
@@ -1638,8 +1680,8 @@ impl PlaylistView {
 				// sit as far from that edge as the marker does from the left.
 				let close = div().mr(px(-6.)).child(close);
 				let tab = match marker {
-					Some(marker) => Tab::new().prefix(marker),
-					None => Tab::new(),
+					Some(marker) => Tab::new(p.name.clone()).prefix(marker),
+					None => Tab::new(p.name.clone()),
 				};
 				match self.renaming.as_ref().filter(|r| r.playlist == i) {
 					// No close button while renaming: it sits beside the field's own clear
@@ -1751,38 +1793,44 @@ impl PlaylistView {
 		let theme = cx.theme();
 		let sort = self.sort;
 		let show_position = self.state.read(cx).settings.show_position_column;
-		let header =
-			|id: &'static str, label: &'static str, column: Column, cx: &mut Context<Self>| {
-				let arrow = match sort {
-					Some((c, true)) if c == column => Some("↑"),
-					Some((c, false)) if c == column => Some("↓"),
-					_ => None,
-				};
-				// The sort arrow hangs just past the label's right edge, outside the layout, so
-				// showing or hiding it never moves the label. Right-aligned headers use
-				// `justify_end` rather than `text_right`: with no wrapping, GPUI's text alignment
-				// moved the label sideways when hovering changed its color.
-				let label = div().relative().child(label).when_some(arrow, |d, arrow| {
-					d.child(
-						div()
-							.absolute()
-							.top_0()
-							.left(relative(1.0))
-							.pl_0p5()
-							.child(arrow),
-					)
-				});
-				div()
-					.id(id)
-					// A flex row sizes the label box to its text (instead of stretching it across
-					// the column), so the arrow lands right after the label in every column.
-					.flex()
-					.cursor_pointer()
-					.whitespace_nowrap()
-					.hover(|d| d.text_color(cx.theme().foreground))
-					.child(label)
-					.on_click(cx.listener(move |this, _, _, cx| this.sort_by(column, cx)))
+		let header = |id: &'static str,
+		              label: &'static str,
+		              column: Column,
+		              cx: &mut Context<Self>| {
+			let arrow = match sort {
+				Some((c, true)) if c == column => Some("↑"),
+				Some((c, false)) if c == column => Some("↓"),
+				_ => None,
 			};
+			// The sort arrow hangs just past the label's right edge, outside the layout, so
+			// showing or hiding it never moves the label. Right-aligned headers use
+			// `justify_end` rather than `text_right`: with no wrapping, GPUI's text alignment
+			// moved the label sideways when hovering changed its color.
+			let label = div().relative().child(label).when_some(arrow, |d, arrow| {
+				d.child(
+					div()
+						.absolute()
+						.top_0()
+						.left(relative(1.0))
+						.pl_0p5()
+						.child(arrow),
+				)
+			});
+			let view = cx.entity();
+			div()
+				.id(id)
+				.role(Role::Button)
+				.aria_label(spoken_header(column, sort))
+				.on_spoken_press(move |_, cx| view.update(cx, |this, cx| this.sort_by(column, cx)))
+				// A flex row sizes the label box to its text (instead of stretching it across
+				// the column), so the arrow lands right after the label in every column.
+				.flex()
+				.cursor_pointer()
+				.whitespace_nowrap()
+				.hover(|d| d.text_color(cx.theme().foreground))
+				.child(label)
+				.on_click(cx.listener(move |this, _, _, cx| this.sort_by(column, cx)))
+		};
 		h_flex()
 			.h(rems_from_px(26.))
 			.px_3()
@@ -2012,6 +2060,11 @@ impl PlaylistView {
 					(playing, transport)
 				};
 				let number = show_position.then_some(row);
+				let unavailable = s.row_unavailable(playlist, row);
+				let spoken = spoken_row(&text, marked, transport, unavailable);
+				// The view keeps the keyboard focus, and moves this row or the shown tab.
+				let keyboard_here = self.cursor == Some(row) && !self.tabs_focused;
+				let view = cx.entity();
 				// The part played so far, behind the row's text. A paused track, and one the
 				// playlist was left on, stay filled up to where they will carry on.
 				let steps = if playing {
@@ -2032,6 +2085,15 @@ impl PlaylistView {
 				});
 				div()
 					.id(("row", row))
+					.role(Role::ListBoxOption)
+					.aria_label(spoken)
+					.aria_selected(selected)
+					.aria_position_in_set(row)
+					.when(keyboard_here, |d| d.aria_active_descendant())
+					// Pressing a row plays it, as Enter and a double-click do.
+					.on_spoken_press(move |_, cx| {
+						view.update(cx, |this, cx| this.play_row(row, cx))
+					})
 					.relative()
 					.w_full()
 					.children(fill)
@@ -2050,9 +2112,7 @@ impl PlaylistView {
 					// Rows being moved fade, so the drop line stands out.
 					.when(lifted, |d| d.opacity(0.5))
 					// Library tracks whose music folder was removed are greyed out (and skipped).
-					.when(!lifted && s.row_unavailable(playlist, row), |d| {
-						d.opacity(0.35)
-					})
+					.when(!lifted && unavailable, |d| d.opacity(0.35))
 					.when(line_above || line_below, |d| {
 						d.child(
 							div()
@@ -2307,12 +2367,18 @@ impl Render for PlaylistView {
 		let has_playlists = !self.state.read(cx).session.playlists.is_empty();
 		let show_tabs = has_playlists && self.state.read(cx).settings.show_playlist_tabs;
 
-		let body: gpui::AnyElement = if count == 0 {
-			let hint = if has_playlists {
-				"Empty playlist. Double-click a release or track in the library to add it."
-			} else {
-				"No playlists. Double-click a release in the library, or press Ctrl+T."
-			};
+		let s = self.state.read(cx);
+		let spoken_name = match s.session.playlists.get(s.session.active) {
+			Some(playlist) => format!("Playlist {}", playlist.name),
+			None => "Playlist".to_string(),
+		};
+		let empty_hint = (count == 0).then_some(if has_playlists {
+			"Empty playlist. Double-click a release or track in the library to add it."
+		} else {
+			"No playlists. Double-click a release in the library, or press Ctrl+T."
+		});
+
+		let body: gpui::AnyElement = if let Some(hint) = empty_hint {
 			v_flex()
 				.flex_1()
 				.items_center()
@@ -2323,6 +2389,10 @@ impl Render for PlaylistView {
 				.into_any_element()
 		} else {
 			div()
+				.id("playlist-list")
+				.role(Role::ListBox)
+				.aria_size_of_set(count)
+				.aria_label("Tracks")
 				.relative()
 				.flex_1()
 				.min_h_0()
@@ -2345,6 +2415,9 @@ impl Render for PlaylistView {
 
 		v_flex()
 			.id("playlist-view")
+			.role(Role::Group)
+			.aria_label(spoken_name)
+			.when_some(empty_hint, |d, hint| d.aria_description(hint))
 			.key_context("Playlist")
 			.track_focus(&self.focus)
 			.size_full()
@@ -2481,6 +2554,36 @@ mod tests {
 	use crate::state::tests::track_started;
 	use audious_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
+
+	#[test]
+	fn a_spoken_row_leaves_out_missing_tags() {
+		let row = |artist: &'static str, album: &'static str| RowText {
+			title: "Song".into(),
+			artist: artist.into(),
+			album: album.into(),
+			disc: "1".into(),
+			track: "2".into(),
+			length: "3:45".into(),
+		};
+		assert_eq!(
+			spoken_row(&row("Band", "Record"), true, Transport::Playing, false),
+			"Song, Band, Record, 3:45, playing"
+		);
+		assert_eq!(
+			spoken_row(&row("", ""), false, Transport::Playing, true),
+			"Song, 3:45, unavailable"
+		);
+	}
+
+	#[test]
+	fn a_spoken_header_gives_the_sort_order_of_its_own_column_only() {
+		let sort = Some((Column::Title, false));
+		assert_eq!(
+			spoken_header(Column::Title, sort),
+			"Sort by Title, descending"
+		);
+		assert_eq!(spoken_header(Column::Album, sort), "Sort by Release");
+	}
 
 	#[test]
 	fn stepping_past_either_end_loops_round() {

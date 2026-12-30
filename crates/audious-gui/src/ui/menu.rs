@@ -11,12 +11,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	Action, Anchor, App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter,
-	FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Keystroke, ParentElement,
-	Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-	Subscription, Window, actions, anchored, deferred, div, prelude::FluentBuilder, px, relative,
+	AccessibleAction, Action, Anchor, App, AppContext, Context, DismissEvent, ElementId, Entity,
+	EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, KeyBinding,
+	Keystroke, ParentElement, Render, RenderOnce, Role, ScrollHandle, SharedString,
+	StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, actions, anchored,
+	deferred, div, prelude::FluentBuilder, px, relative,
 };
 
+use super::a11y::{description, toggled};
 use super::button::Button;
 use super::keys::bind;
 use super::overlay;
@@ -131,6 +133,22 @@ pub struct PopupMenu {
 	scroll: ScrollHandle,
 	/// Gets keyboard focus back when the menu closes by Esc or by picking an entry.
 	return_focus: Option<FocusHandle>,
+	/// What a screen reader calls the menu (see [`PopupMenu::spoken_name`]).
+	spoken_name: Option<SharedString>,
+}
+
+/// The menu opened last, so [`close_open_menu`] can reach it. The handle is weak: it doesn't
+/// keep the menu alive, and leads nowhere once the menu has closed.
+struct LatestMenu(WeakEntity<PopupMenu>);
+
+impl Global for LatestMenu {}
+
+/// Close the open menu, if there is one, as Esc does.
+pub fn close_open_menu(window: &mut Window, cx: &mut App) {
+	let latest = cx.try_global::<LatestMenu>();
+	if let Some(menu) = latest.and_then(|latest| latest.0.upgrade()) {
+		menu.update(cx, |menu, cx| menu.dismiss(window, cx));
+	}
 }
 
 impl EventEmitter<DismissEvent> for PopupMenu {}
@@ -151,7 +169,7 @@ impl PopupMenu {
 		cx: &mut App,
 		build: impl FnOnce(Self, &mut Window, &mut Context<Self>) -> Self,
 	) -> Entity<Self> {
-		cx.new(|cx| {
+		let menu = cx.new(|cx| {
 			let menu = Self {
 				entries: Vec::new(),
 				selected: None,
@@ -160,9 +178,26 @@ impl PopupMenu {
 				max_height: None,
 				scroll: ScrollHandle::new(),
 				return_focus: None,
+				spoken_name: None,
 			};
 			build(menu, window, cx)
-		})
+		});
+		cx.set_global(LatestMenu(menu.downgrade()));
+		menu
+	}
+
+	/// Close without picking anything, and give the keyboard back to what had it before.
+	fn dismiss(&self, window: &mut Window, cx: &mut Context<Self>) {
+		cx.emit(DismissEvent);
+		if let Some(previous) = &self.return_focus {
+			window.focus(previous, cx);
+		}
+	}
+
+	/// What a screen reader calls the menu when it opens, e.g. "File".
+	pub fn spoken_name(mut self, name: impl Into<SharedString>) -> Self {
+		self.spoken_name = Some(name.into());
+		self
 	}
 
 	/// Send the entries' actions to `target` (e.g. the playlist), so the handlers registered on
@@ -459,6 +494,7 @@ impl Render for PopupMenu {
 				Entry::Item {
 					label,
 					action,
+					checkable,
 					checked,
 					disabled,
 					..
@@ -469,6 +505,25 @@ impl Render for PopupMenu {
 						.and_then(|a| self.shortcut(a.as_ref(), window));
 					h_flex()
 						.id(("menu-entry", index))
+						.role(if *checkable {
+							Role::MenuItemCheckBox
+						} else {
+							Role::MenuItem
+						})
+						.aria_label(label.clone())
+						.when(*checkable, |row| row.aria_toggled(toggled(*checked)))
+						.when_some(description(None, *disabled), |row, text| {
+							row.aria_description(text)
+						})
+						.when_some(shortcut.clone(), |row, keys| row.aria_keyshortcuts(keys))
+						// The menu keeps the keyboard focus and moves this highlight.
+						.when(highlighted, |row| row.aria_active_descendant())
+						.when(!*disabled, |row| {
+							let menu = cx.entity();
+							row.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+								menu.update(cx, |menu, cx| menu.confirm(index, false, window, cx))
+							})
+						})
 						.h(rems_from_px(ENTRY_HEIGHT))
 						.px_2()
 						.gap_2()
@@ -514,6 +569,8 @@ impl Render for PopupMenu {
 
 		v_flex()
 			.id("popup-menu")
+			.role(Role::Menu)
+			.when_some(self.spoken_name.clone(), |menu, name| menu.aria_label(name))
 			.key_context(MENU_CONTEXT)
 			.track_focus(&self.focus)
 			.on_action(
@@ -525,12 +582,7 @@ impl Render for PopupMenu {
 					this.confirm(index, false, window, cx);
 				}
 			}))
-			.on_action(cx.listener(|this, _: &Dismiss, window, cx| {
-				cx.emit(DismissEvent);
-				if let Some(previous) = &this.return_focus {
-					window.focus(previous, cx);
-				}
-			}))
+			.on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
 			// A click elsewhere closes the menu. It is deferred so that a click on the menu's
 			// own title (which toggles it) is handled first and doesn't reopen it.
 			.on_mouse_down_out(cx.listener(|_, _, window, cx| {
@@ -664,20 +716,32 @@ impl RenderOnce for DropdownMenu {
 			menu: None,
 			_dismiss: None,
 		});
-		let build = self.build;
+		let (build, name) = (self.build, self.trigger.menu_name());
+		let build: BuildMenu = Rc::new(move |mut menu, window, cx| {
+			menu.spoken_name = name.clone();
+			build(menu, window, cx)
+		});
 		let requested = self.open_request.as_ref().is_some_and(|r| r.replace(false));
 		if requested && state.read(cx).menu.is_none() {
 			open_dropdown(&build, &state, true, window, cx);
 		}
 		let open_menu = state.read(cx).menu.clone();
 		let opener = state.clone();
+		let (spoken_build, spoken_opener) = (build.clone(), state.clone());
 		// Pressed-in while the menu is open, or when the caller asked for it (e.g. the library's
 		// sort pill while the keyboard is on it).
 		let selected = self.trigger.selected || open_menu.is_some();
 		let trigger = self
 			.trigger
 			.selected(selected)
-			.on_click(move |_, window, cx| open_dropdown(&build, &opener, false, window, cx));
+			.expanded(open_menu.is_some())
+			.on_click(move |_, window, cx| open_dropdown(&build, &opener, false, window, cx))
+			// A press while the menu is open only closes it, which has just been asked for.
+			.on_spoken_press(move |window, cx| {
+				if spoken_opener.read(cx).menu.is_none() {
+					open_dropdown(&spoken_build, &spoken_opener, true, window, cx);
+				}
+			});
 
 		// The menu hangs from a zero-size point at the button's bottom edge: its left corner
 		// for a TopLeft anchor, its right corner for TopRight.

@@ -17,12 +17,14 @@
 use std::time::Duration;
 
 use gpui::{
-	Animation, AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter,
-	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
-	Pixels, Point, RenderOnce, ScrollDelta, Styled, Window, canvas, div, ease_in_out,
-	prelude::FluentBuilder, px, relative,
+	AccessibleAction, Animation, AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase,
+	Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+	MouseUpEvent, Orientation, ParentElement, Pixels, Point, RenderOnce, Role, ScrollDelta,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::ActionData,
+	canvas, div, ease_in_out, prelude::FluentBuilder, px, relative,
 };
 
+use super::a11y::description;
 use super::{ActiveTheme, Corners, Theme, h_flex, mix, rems_from_px, v_flex};
 
 /// How long the filled part takes to fade when playback starts or pauses (the same as the
@@ -144,6 +146,22 @@ impl SliderState {
 			cx.emit(SliderEvent::Release(value));
 			cx.notify();
 		}
+	}
+
+	/// Set the value to the step nearest to `value` for a screen reader. Reports it as final.
+	fn jump_to(&mut self, value: f32, cx: &mut Context<Self>) {
+		let value = snap(value, self.min, self.max, self.step);
+		if value != self.value {
+			self.value = value;
+			cx.emit(SliderEvent::Release(value));
+			cx.notify();
+		}
+	}
+
+	/// How much one press moves the value for a screen reader: as much as a wheel notch, as a
+	/// single step of the seek bar is too small to hear.
+	fn spoken_step(&self) -> f32 {
+		self.wheel_step.max(self.step)
 	}
 
 	/// How far `position` is along the slider from its low end (left, or bottom when
@@ -331,6 +349,53 @@ fn fraction(value: f32, min: f32, max: f32) -> f32 {
 	((value - min) / (max - min)).clamp(0.0, 1.0)
 }
 
+/// Tells screen readers that `element` is a slider called `name`, now at `value` (in words, such
+/// as "+3 dB"), and lets them move it. For the element that has the keyboard focus: a frame
+/// around the slider, or the slider itself (see [`Slider::spoken`]).
+pub fn speak_slider(
+	element: Stateful<gpui::Div>,
+	slider: &Entity<SliderState>,
+	name: SharedString,
+	value: SharedString,
+	disabled: bool,
+	cx: &App,
+) -> Stateful<gpui::Div> {
+	let s = slider.read(cx);
+	let step = s.spoken_step();
+	let element = element
+		.role(Role::Slider)
+		.aria_label(name)
+		.aria_value(value)
+		.aria_numeric_value(f64::from(s.value))
+		.aria_min_numeric_value(f64::from(s.min))
+		.aria_max_numeric_value(f64::from(s.max))
+		.aria_numeric_value_step(f64::from(step))
+		.aria_orientation(if s.vertical {
+			Orientation::Vertical
+		} else {
+			Orientation::Horizontal
+		})
+		.when_some(description(None, disabled), |e, text| {
+			e.aria_description(text)
+		});
+	if disabled {
+		return element;
+	}
+	let (up, down, set) = (slider.clone(), slider.clone(), slider.clone());
+	element
+		.on_a11y_action(AccessibleAction::Increment, move |_, _, cx| {
+			up.update(cx, |s, cx| s.jump_to(s.value + s.spoken_step(), cx))
+		})
+		.on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
+			down.update(cx, |s, cx| s.jump_to(s.value - s.spoken_step(), cx))
+		})
+		.on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+			if let Some(ActionData::NumericValue(value)) = data {
+				set.update(cx, |s, cx| s.jump_to(*value as f32, cx))
+			}
+		})
+}
+
 /// Draws a [`SliderState`] and lets the user drag it.
 #[derive(IntoElement)]
 pub struct Slider {
@@ -338,6 +403,8 @@ pub struct Slider {
 	disabled: bool,
 	/// `Some(playing)`: the filled part dims while not playing. `None`: it never dims.
 	playing: Option<bool>,
+	/// Its name and its value in words (see [`Slider::spoken`]).
+	spoken: Option<(SharedString, SharedString)>,
 }
 
 impl Slider {
@@ -347,7 +414,15 @@ impl Slider {
 			state: state.clone(),
 			disabled: false,
 			playing: None,
+			spoken: None,
 		}
+	}
+
+	/// The slider's name and its value in words, for screen readers. Leave it out where the row
+	/// or frame around the slider speaks for it.
+	pub fn spoken(mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+		self.spoken = Some((name.into(), value.into()));
+		self
 	}
 
 	/// Makes the filled part fade halfway between its color and the unfilled part's when
@@ -382,6 +457,14 @@ impl RenderOnce for Slider {
 				.items_center()
 		} else {
 			h_flex().relative().w_full().h(rems_from_px(24.))
+		};
+
+		let slider = slider.id(("slider", self.state.entity_id()));
+		let slider = match self.spoken {
+			Some((name, value)) => {
+				speak_slider(slider, &self.state, name, value, self.disabled, cx)
+			}
+			None => slider,
 		};
 
 		let measure = self.state.clone();
@@ -553,6 +636,14 @@ mod tests {
 		assert!(drag_was_lost(true, false));
 		assert!(!drag_was_lost(true, true), "still dragging");
 		assert!(!drag_was_lost(false, false), "nothing to end");
+	}
+
+	#[test]
+	fn a_screen_reader_moves_the_slider_by_a_wheel_notch() {
+		let seek = SliderState::new().max(1000.0).step(1.0).wheel_step(20.0);
+		assert_eq!(seek.spoken_step(), 20.0);
+		// Without a wheel step, by one step.
+		assert_eq!(SliderState::new().step(0.5).spoken_step(), 0.5);
 	}
 
 	#[test]

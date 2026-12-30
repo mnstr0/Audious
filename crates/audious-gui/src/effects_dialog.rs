@@ -216,7 +216,7 @@ fn extra_stereo_intensity_item(
 	intensity: &Entity<SliderState>,
 ) -> SettingItem {
 	let (state, intensity) = (state.clone(), intensity.clone());
-	let slider = intensity.clone();
+	let (slider, spoken) = (intensity.clone(), intensity.clone());
 	SettingItem::new(
 		"Extra stereo intensity",
 		SettingField::render(move |_, cx| {
@@ -248,6 +248,7 @@ fn extra_stereo_intensity_item(
 		}),
 	)
 	.description("From 1 (no change) to 5 (widest).")
+	.spoken_value(move |cx| intensity_label(spoken.read(cx).value()).into())
 	// Left and Right nudge the slider when the row has keyboard focus.
 	.on_step(move |up, cx| slider.update(cx, |slider, cx| slider.nudge(up, cx)))
 }

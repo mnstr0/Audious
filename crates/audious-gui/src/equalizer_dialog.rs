@@ -16,17 +16,18 @@ use audious_core::equalizer::{
 };
 use gpui::{
 	Anchor, App, AppContext, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-	ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-	Window, div, px,
+	ParentElement, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+	Subscription, Window, div, px,
 };
 
 use crate::state::{AppState, engine_equalizer};
 use crate::state_update::update_state;
+use crate::ui::a11y::{name_with_value, toggled};
 use crate::ui::button::Button;
 use crate::ui::menu::PopupMenuItem;
 use crate::ui::reveal::reveal_when_focused;
 use crate::ui::setting::{Activate, Decrease, Increase, focus_frame};
-use crate::ui::slider::{Slider, SliderEvent, SliderState};
+use crate::ui::slider::{Slider, SliderEvent, SliderState, speak_slider};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{
 	ActiveTheme, IconName, Switch, WindowExt, dialog_content_width, h_flex, rems_from_px,
@@ -59,6 +60,9 @@ const AUTO_PREAMP_HELP: [&str; 2] = [
 	"Lowers the volume just enough that boosted bands don't distort.",
 	"Moving the Preamp slider yourself turns this off.",
 ];
+
+/// What the Reset button does.
+const RESET_HELP: &str = "Set every band back to 0 dB, with an automatic preamp";
 
 /// The keyboard focus of each control, in Tab order. Each is a tab stop, so Tab and Shift+Tab
 /// visit them in this order.
@@ -228,6 +232,9 @@ fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEleme
 				.gap_x_4()
 				.child(
 					focus_frame("equalizer-enabled-focus", &focus.enabled, false, window, cx)
+						.role(Role::Switch)
+						.aria_label("Equalizer enabled")
+						.aria_toggled(toggled(enabled))
 						.on_action(move |_: &Activate, _, cx| {
 							update_state(&toggle_state, cx, |s| {
 								s.update_settings(|settings| settings.equalizer = !enabled)
@@ -254,6 +261,10 @@ fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEleme
 						window,
 						cx,
 					)
+					.role(Role::Switch)
+					.aria_label("Automatic preamp")
+					.aria_description(AUTO_PREAMP_HELP.join(" "))
+					.aria_toggled(toggled(auto))
 					.on_action(move |_: &Activate, _, cx| set_auto_preamp(&auto_toggle, !auto, cx))
 					.tooltip(|window, cx| {
 						Tooltip::element(|_, _| v_flex().children(AUTO_PREAMP_HELP))
@@ -278,6 +289,9 @@ fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEleme
 				.gap_x_2()
 				.child(
 					focus_frame("equalizer-preset-focus", &focus.preset, false, window, cx)
+						.role(Role::ComboBox)
+						.aria_label(name_with_value("Preset", preset_name(&eq.gains_db)))
+						.aria_value(preset_name(&eq.gains_db))
 						.on_action(move |_: &Activate, window, _| {
 							open_presets.set(true);
 							window.refresh();
@@ -291,14 +305,18 @@ fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEleme
 				)
 				.child(
 					focus_frame("equalizer-reset-focus", &focus.reset, false, window, cx)
+						.role(Role::Button)
+						.aria_label("Reset")
+						.aria_description(RESET_HELP)
 						.on_action(move |_: &Activate, _, cx| reset_all(&reset_by_key, cx))
 						.p_1()
 						.child(
 							Button::new("equalizer-reset")
 								.label("Reset")
+								.spoken_by_parent()
 								.outline()
 								.small()
-								.tooltip("Set every band back to 0 dB, with an automatic preamp")
+								.tooltip(RESET_HELP)
 								.on_click(move |_, _, cx| reset_all(&reset, cx)),
 						),
 				),
@@ -312,6 +330,8 @@ fn preset_menu(controls: &Rc<Controls>, gains_db: &[f32; BAND_COUNT]) -> impl In
 	let controls = controls.clone();
 	Button::new("equalizer-preset")
 		.label(current)
+		.spoken_name("Preset")
+		.spoken_by_parent()
 		.trailing_icon(IconName::ChevronDown)
 		.outline()
 		.small()
@@ -371,9 +391,13 @@ fn slider_row(
 		let id = "equalizer-preamp-focus".into();
 		let focus = (id, &controls.focus.preamp);
 		let (slider, db) = (&controls.preamp, eq.preamp_db);
+		let name = ColumnName {
+			shown: "Preamp".into(),
+			spoken: "Preamp".into(),
+		};
 		let line = div().w(px(1.)).h(rems_from_px(SLIDER_HEIGHT));
 		let line = line.bg(cx.theme().border);
-		let column = slider_column(slider, db, "Preamp".into(), focus, scroll, window, cx);
+		let column = slider_column(slider, db, name, focus, scroll, window, cx);
 		row.child(preamp.child(column)).child(divider.child(line))
 	} else {
 		row.child(preamp).child(divider)
@@ -382,7 +406,10 @@ fn slider_row(
 		let id = ("equalizer-band-focus", band).into();
 		let focus = (id, &controls.focus.bands[band]);
 		let (slider, db) = (&controls.bands[band], eq.gains_db[band]);
-		let name = band_label(BAND_FREQUENCIES[band]);
+		let name = ColumnName {
+			shown: band_label(BAND_FREQUENCIES[band]),
+			spoken: format!("{} Hz", BAND_FREQUENCIES[band]).into(),
+		};
 		row.child(
 			// Shares the row's width with the other bands, up to its full size.
 			div()
@@ -420,7 +447,7 @@ fn scale(cx: &App) -> impl IntoElement + use<> {
 fn slider_column(
 	slider: &Entity<SliderState>,
 	db: f32,
-	name: SharedString,
+	name: ColumnName,
 	focus: (ElementId, &FocusHandle),
 	scroll: &ScrollHandle,
 	window: &mut Window,
@@ -428,6 +455,8 @@ fn slider_column(
 ) -> impl IntoElement + use<> {
 	let (up, down) = (slider.clone(), slider.clone());
 	let frame = focus_frame(focus.0.clone(), focus.1, true, window, cx);
+	let value = format!("{} dB", gain_label(db)).into();
+	let frame = speak_slider(frame, slider, name.spoken, value, false, cx);
 	let frame = reveal_when_focused(frame, focus.0, focus.1, scroll, window, cx);
 	let theme = cx.theme();
 	frame
@@ -455,8 +484,16 @@ fn slider_column(
 				.h(rems_from_px(20.))
 				.text_xs()
 				.text_color(theme.muted_foreground)
-				.child(name),
+				.child(name.shown),
 		)
+}
+
+/// What a slider in the equalizer is called.
+struct ColumnName {
+	/// Under the slider, where there is little room, e.g. "1k".
+	shown: SharedString,
+	/// For screen readers, e.g. "1000 Hz".
+	spoken: SharedString,
 }
 
 /// A band's frequency as a short label: `31`, `500`, `1k`, `16k`.

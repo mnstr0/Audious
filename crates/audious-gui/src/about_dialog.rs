@@ -19,8 +19,8 @@ use crate::ui::overlay::{FocusNext, FocusPrevious};
 use crate::ui::reveal::reveal_when_focused;
 use crate::ui::{ActiveTheme, Corners, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
 use gpui::{
-	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	ScrollHandle, Stateful, Styled, Window, div, point, px,
+	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+	ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 /// Width of the popup, in pixels at normal size (it grows with Magnification).
@@ -639,6 +639,8 @@ fn themes_section(
 				.child({
 					let name = div()
 						.id(family.name)
+						.role(Role::Link)
+						.aria_label(family.name)
 						.font_weight(FontWeight::MEDIUM)
 						.text_color(theme.primary)
 						.underline()
@@ -685,6 +687,8 @@ fn show_licences_link(
 ) -> impl IntoElement + use<> {
 	let element = div()
 		.id(id)
+		.role(Role::Button)
+		.aria_label(SHOW_LICENCES_LABEL)
 		.text_sm()
 		.text_color(cx.theme().primary)
 		.underline()
@@ -719,6 +723,8 @@ fn licence_texts(scroll: &ScrollHandle, focus: &FocusHandle, cx: &App) -> impl I
 	let (up, down) = (scroll.clone(), scroll.clone());
 	let mut texts = v_flex()
 		.id("theme-licence-texts")
+		.role(Role::Document)
+		.aria_label("Licence texts")
 		.track_focus(focus)
 		.on_action(move |_: &FocusPrevious, window, _| {
 			scroll_text(&up, -LICENCE_SCROLL_STEP, window)
@@ -814,6 +820,8 @@ fn link(
 ) -> impl IntoElement + use<> {
 	let element = div()
 		.id(id)
+		.role(Role::Link)
+		.aria_label(url)
 		.text_sm()
 		.text_color(cx.theme().primary)
 		.underline()

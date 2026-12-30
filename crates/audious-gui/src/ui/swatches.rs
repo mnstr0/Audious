@@ -5,10 +5,11 @@
 use std::rc::Rc;
 
 use gpui::{
-	AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+	AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role,
 	SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use super::a11y::{OnSpokenPress, toggled};
 use super::{ActiveTheme, Corners, Tooltip, h_flex};
 
 /// Width and height of one square, in pixels.
@@ -90,6 +91,9 @@ impl RenderOnce for Swatches {
 							.border_color(edge);
 						div()
 							.id(("swatch", index))
+							.role(Role::RadioButton)
+							.aria_label(name.clone())
+							.aria_toggled(toggled(chosen))
 							.p(px(2.0))
 							.corners_md(theme)
 							.border_2()
@@ -103,7 +107,9 @@ impl RenderOnce for Swatches {
 								Tooltip::text(name.clone()).build(window, cx)
 							})
 							.when_some(self.on_select.clone(), |this, on_select| {
+								let reader = on_select.clone();
 								this.on_click(move |_, window, cx| on_select(index, window, cx))
+									.on_spoken_press(move |window, cx| reader(index, window, cx))
 							})
 							.child(square)
 					}),

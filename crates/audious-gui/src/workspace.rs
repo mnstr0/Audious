@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
+use crate::ui::a11y::name_with_value;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
@@ -37,7 +38,7 @@ use gpui::{
 	CursorStyle, Decorations, DismissEvent, DispatchPhase, DragMoveEvent, EmptyView, Entity,
 	ExternalPaths, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource,
 	InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render,
+	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, Role,
 	ScrollEvent, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled,
 	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, anchored, black,
 	canvas, deferred, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
@@ -372,15 +373,31 @@ fn dock(title: &'static str, cx: &App) -> gpui::Div {
 	dock_frame(cx).child(dock_heading(title, cx))
 }
 
+/// `view` in a box of the given `size`, cached: it is only drawn again when it changes itself.
+///
+/// Not while a screen reader is running: GPUI doesn't tell it about the contents of a view that
+/// wasn't drawn again, so the whole panel would vanish for it.
+fn cached(view: impl Into<AnyView>, size: StyleRefinement, window: &Window) -> AnyElement {
+	let view = view.into();
+	if window.is_a11y_active() {
+		let mut frame = div();
+		*frame.style() = size;
+		return frame.child(view).into_any_element();
+	}
+	view.cached(size).into_any_element()
+}
+
 /// The library panel, cached so it is only redrawn when it changes itself. It fills the rest
 /// of its dock. The panel draws its own "LIBRARY" heading so its focus line can sit above it.
-fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
-	AnyView::from(library.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+fn cached_library(library: &Entity<LibraryPanel>, window: &Window) -> AnyElement {
+	let size = StyleRefinement::default().flex_1().min_h_0().w_full();
+	cached(library.clone(), size, window)
 }
 
 /// The playlists panel, cached like the library (it redraws itself when the playlists change).
-fn cached_playlists(playlists: &Entity<PlaylistsPanel>) -> impl IntoElement {
-	AnyView::from(playlists.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+fn cached_playlists(playlists: &Entity<PlaylistsPanel>, window: &Window) -> AnyElement {
+	let size = StyleRefinement::default().flex_1().min_h_0().w_full();
+	cached(playlists.clone(), size, window)
 }
 
 /// Splits dropped paths into folders (kept) and a count of everything else (loose files).
@@ -662,8 +679,12 @@ fn import_note(imported: &ImportedPlaylist) -> Notification {
 
 /// The now-playing panel, cached so it is only redrawn when it changes itself (not on every
 /// playback position tick that redraws the seek bar).
-fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
-	AnyView::from(panel.clone()).cached(StyleRefinement::default().size_full())
+fn cached_now_playing(panel: &Entity<NowPlayingPanel>, window: &Window) -> AnyElement {
+	cached(
+		panel.clone(),
+		StyleRefinement::default().size_full(),
+		window,
+	)
 }
 
 /// Thickness of every draggable resize strip (pixels). Wider means an easier target to grab.
@@ -1062,7 +1083,7 @@ impl Workspace {
 	/// The top row: File / Playlist / Output / View menus. It is also the window's title bar
 	/// (drag it to move the window; the window buttons sit on its right). Clicking the app's
 	/// name in the middle opens the About popup, like About > About Audious….
-	fn render_menu_bar(&self, cx: &App) -> impl IntoElement {
+	fn render_menu_bar(&self, window: &Window, cx: &App) -> impl IntoElement {
 		TitleBar::new()
 			// Opened directly rather than through the `OpenAbout` action: actions start from
 			// the focused element, so with nothing in the workspace focused (say, after a
@@ -1075,10 +1096,12 @@ impl Workspace {
 			// space the title bar leaves for it; without a size it would be 0 x 0 and the
 			// menu titles would hang below the bar's centre line.
 			.when(!native_menu_bar(), |bar| {
-				bar.contents_width(self.menu_bar.read(cx).width()).child(
-					AnyView::from(self.menu_bar.clone())
-						.cached(StyleRefinement::default().size_full()),
-				)
+				bar.contents_width(self.menu_bar.read(cx).width())
+					.child(cached(
+						self.menu_bar.clone(),
+						StyleRefinement::default().size_full(),
+						window,
+					))
 			})
 	}
 
@@ -1094,6 +1117,11 @@ impl Workspace {
 				labels.artist.map(|a| format!(" — {a}").into()),
 			),
 			None => (crate::APP_NAME.into(), None),
+		};
+		let spoken_title = match (&s.now, &now_artist) {
+			(Some(_), Some(artist)) => format!("Now playing: {now_title}{artist}"),
+			(Some(_), None) => format!("Now playing: {now_title}"),
+			(None, _) => "Nothing playing".to_string(),
 		};
 		// Elapsed and total time for the playing track. Elapsed follows the seek slider while
 		// it is dragged.
@@ -1139,6 +1167,9 @@ impl Workspace {
 					.child(
 						div()
 							.id("now-title")
+							.role(Role::Button)
+							.aria_label(spoken_title)
+							.aria_description("Shows the playing track in its playlist")
 							.ml_2()
 							// Only as wide as its text, so the time can sit right after it.
 							// It still shrinks (and truncates with "…") when space runs out.
@@ -1207,7 +1238,8 @@ impl Workspace {
 							.child(
 								Slider::new(&self.volume)
 									.disabled(volume_locked)
-									.dim_unless_playing(playing),
+									.dim_unless_playing(playing)
+									.spoken("Volume", format!("{}%", (volume * 100.0).round())),
 							),
 					),
 			)
@@ -1236,9 +1268,11 @@ impl Workspace {
 				),
 			)
 			.child(
-				transport_button("play", play_icon, "Play / Pause (Space)").on_click(cx.listener(
-					|this, _, _, cx| update_state(&this.state, cx, |s| s.toggle_pause()),
-				)),
+				transport_button("play", play_icon, "Play / Pause (Space)")
+					.spoken_name(if playing { "Pause" } else { "Play" })
+					.on_click(cx.listener(|this, _, _, cx| {
+						update_state(&this.state, cx, |s| s.toggle_pause())
+					})),
 			)
 			.child(
 				transport_button("stop", IconName::Square, "Stop (Shift+Space)").on_click(
@@ -1330,6 +1364,11 @@ impl Workspace {
 			None
 		};
 		let show_minus = remaining.is_some();
+		let spoken_position = format!(
+			"{} of {}",
+			format::time(position),
+			format::total_time(duration)
+		);
 		let right_time = remaining.unwrap_or_else(|| format::total_time(duration));
 		h_flex()
 			.h(rems_from_px(34.))
@@ -1364,12 +1403,21 @@ impl Workspace {
 				div().flex_1().child(
 					Slider::new(&self.seek)
 						.disabled(!enabled)
-						.dim_unless_playing(playing),
+						.dim_unless_playing(playing)
+						.spoken(
+							name_with_value("Position", &spoken_position),
+							spoken_position,
+						),
 				),
 			)
 			.child(
 				div()
 					.id("seek-total-time")
+					.role(Role::Button)
+					.aria_label(format!(
+						"{} {right_time}",
+						if show_minus { "Time left" } else { "Length" }
+					))
 					// Room for `-1:02:03`, the longest it gets.
 					.w(rems_from_px(56.))
 					.cursor_pointer()
@@ -1593,6 +1641,7 @@ impl Workspace {
 					.ghost()
 					.xsmall()
 					.selected(self.output_menu.is_some())
+					.expanded(self.output_menu.is_some())
 					.tooltip("Choose output device")
 					// On press, not on click: pressing also counts as a click outside the open
 					// menu, which has closed it by the time the button is released. A click
@@ -1600,7 +1649,13 @@ impl Workspace {
 					.on_mouse_down(
 						MouseButton::Left,
 						cx.listener(|this, _, window, cx| this.toggle_output_menu(window, cx)),
-					),
+					)
+					.on_spoken_press({
+						let view = cx.entity();
+						move |window, cx| {
+							view.update(cx, |this, cx| this.toggle_output_menu(window, cx))
+						}
+					}),
 			)
 			.when_some(self.output_menu.as_ref(), |d, (menu, _)| {
 				d.child(
@@ -1615,7 +1670,7 @@ impl Workspace {
 	}
 
 	/// The playlist, which also accepts files dragged in from Dolphin (or any file manager).
-	fn render_playlist_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_playlist_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
 		div()
 			.id("playlist-drop")
 			.flex_1()
@@ -1628,22 +1683,24 @@ impl Workspace {
 			}))
 			// Cached: redrawn only when the playlist view itself is notified, not on every
 			// position tick that redraws the seek bar.
-			.child(
-				AnyView::from(self.playlist.clone()).cached(StyleRefinement::default().size_full()),
-			)
+			.child(cached(
+				self.playlist.clone(),
+				StyleRefinement::default().size_full(),
+				window,
+			))
 	}
 
 	/// What the left dock (or the portrait strip) shows: the library or the playlists panel.
-	fn render_left_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+	fn render_left_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		match self.state.read(cx).settings.left_panel {
-			LeftPanel::Library => self.render_library_drop(cx).into_any_element(),
-			LeftPanel::Playlists => cached_playlists(&self.playlists).into_any_element(),
+			LeftPanel::Library => self.render_library_drop(window, cx).into_any_element(),
+			LeftPanel::Playlists => cached_playlists(&self.playlists, window),
 		}
 	}
 
 	/// The library panel, which also accepts folders dragged in from Dolphin (or any file
 	/// manager) and adds them as music folders.
-	fn render_library_drop(&self, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_library_drop(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
 		v_flex()
 			.id("library-drop")
 			.flex_1()
@@ -1653,7 +1710,7 @@ impl Workspace {
 			.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
 				this.add_library_folders(paths.paths(), window, cx)
 			}))
-			.child(cached_library(&self.library))
+			.child(cached_library(&self.library, window))
 	}
 
 	/// The visualizer band under the toolbar, full width in every layout, if it is turned on.
@@ -2121,11 +2178,11 @@ impl Workspace {
 						.w(px(left_width))
 						.border_r_1()
 						.border_color(theme.sidebar_border)
-						.child(self.render_left_panel(cx)),
+						.child(self.render_left_panel(window, cx)),
 				)
 				.child(resize_handle(DockSide::Left, cx))
 			})
-			.child(self.render_playlist_area(cx))
+			.child(self.render_playlist_area(window, cx))
 			.when(right.visible, |d| {
 				d.child(resize_handle(DockSide::Right, cx)).child(
 					dock("NOW PLAYING", cx)
@@ -2135,7 +2192,7 @@ impl Workspace {
 						.border_color(theme.sidebar_border)
 						// Same as the strip: a click here keeps focus where it was.
 						.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-						.child(cached_now_playing(&self.now_playing)),
+						.child(cached_now_playing(&self.now_playing, window)),
 				)
 			})
 			.into_any_element()
@@ -2143,7 +2200,12 @@ impl Workspace {
 
 	/// The now-playing strip for portrait windows. It always sits at the bottom, just above
 	/// the seek bar, with its top edge (facing the playlist) draggable to change its height.
-	fn render_now_playing_strip(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_now_playing_strip(
+		&self,
+		height: f32,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
 		let theme = cx.theme();
 		let strip = div()
 			.relative()
@@ -2161,7 +2223,7 @@ impl Workspace {
 			// Clicking here must not move keyboard focus off the playlist or library (which
 			// would hide their accent line and replay its flash when focus returns).
 			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-			.child(cached_now_playing(&self.now_playing))
+			.child(cached_now_playing(&self.now_playing, window))
 			.child(height_resize_handle(
 				"resize-now-playing-strip",
 				true,
@@ -2191,7 +2253,7 @@ impl Workspace {
 			.flex_1()
 			.min_h_0()
 			.overflow_hidden()
-			.child(self.render_playlist_area(cx))
+			.child(self.render_playlist_area(window, cx))
 			.when(self.portrait_library_open, |d| {
 				d.child(
 					dock_frame(cx)
@@ -2203,7 +2265,7 @@ impl Workspace {
 						// Listened for here so the event carries this strip's position (see
 						// `resize_portrait_library`).
 						.on_drag_move(cx.listener(Self::resize_portrait_library))
-						.child(self.render_left_panel(cx))
+						.child(self.render_left_panel(window, cx))
 						.child(height_resize_handle(
 							"resize-portrait-library",
 							true,
@@ -2213,7 +2275,7 @@ impl Workspace {
 				)
 			})
 			.when(show_now_playing, |d| {
-				d.child(self.render_now_playing_strip(strip_height, cx))
+				d.child(self.render_now_playing_strip(strip_height, window, cx))
 			})
 			.into_any_element()
 	}
@@ -2823,6 +2885,7 @@ impl Workspace {
 		let max_height = window.viewport_size().height * 0.6;
 		let workspace = cx.entity().downgrade();
 		let menu = open_menu(false, window, cx, move |menu, _, _| {
+			let menu = menu.spoken_name("Output device");
 			choices
 				.into_iter()
 				.fold(menu.max_height(max_height), |menu, choice| {
@@ -3537,7 +3600,7 @@ impl Render for Workspace {
 					v_flex()
 						.relative()
 						.flex_shrink_0()
-						.child(self.render_menu_bar(cx))
+						.child(self.render_menu_bar(window, cx))
 						// At the top, the seek bar sits between the menus and the toolbar.
 						.when(show_seek_bar && at_top, |d| {
 							d.child(self.render_seek_bar(true, cx))

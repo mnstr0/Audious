@@ -3,7 +3,7 @@
 //! ```ignore
 //! TabBar::new("playlist-tabs")
 //! .selected_index(active)
-//! .children(names.iter().map(|name| Tab::new().label_element(name.clone())))
+//! .children(names.iter().map(|name| Tab::new(name.clone()).label_element(name.clone())))
 //! .on_click(|index, _window, cx| { /* switch to tab `index` */ })
 //! .on_double_click(|index, _window, cx| { /* rename tab `index` */ })
 //! .on_double_click_blank(|index, _window, cx| { /* play tab `index` */ })
@@ -25,10 +25,11 @@ use std::time::Instant;
 use gpui::{
 	AnyElement, App, ClickEvent, DispatchPhase, ElementId, Entity, Hsla, InteractiveElement,
 	IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-	RenderOnce, ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, point,
-	prelude::FluentBuilder, px, transparent_black,
+	RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+	canvas, div, point, prelude::FluentBuilder, px, transparent_black,
 };
 
+use super::a11y::OnSpokenPress;
 use super::{ActiveTheme, Theme, h_flex, rems_from_px};
 
 /// Height of a tab, in pixels.
@@ -54,8 +55,9 @@ pub(crate) const MAX_EDGE_SCROLL_STEP: f32 = 0.05;
 /// One tab: an optional element before the label (e.g. a "playing" marker), the label, and an
 /// optional element after it (e.g. a close button). The label can be text or any element
 /// (e.g. a text field while the tab is being renamed).
-#[derive(Default)]
 pub struct Tab {
+	/// What a screen reader calls the tab.
+	name: SharedString,
 	label: Option<AnyElement>,
 	prefix: Option<AnyElement>,
 	suffix: Option<AnyElement>,
@@ -64,9 +66,15 @@ pub struct Tab {
 }
 
 impl Tab {
-	/// An empty tab.
-	pub fn new() -> Self {
-		Self::default()
+	/// An empty tab. Screen readers call it `name`.
+	pub fn new(name: impl Into<SharedString>) -> Self {
+		Self {
+			name: name.into(),
+			label: None,
+			prefix: None,
+			suffix: None,
+			uncapped: false,
+		}
 	}
 
 	/// An element drawn where the text label would go, instead of the text.
@@ -606,6 +614,7 @@ impl RenderOnce for TabBar {
 					tab_colors(selected, cx.theme())
 				};
 				let on_click = self.on_click.clone();
+				let reader = self.on_click.clone();
 				let on_double_click = self.on_double_click.clone();
 				let on_double_click_blank = self.on_double_click_blank.clone();
 				let has_click_handler = on_click.is_some()
@@ -639,6 +648,15 @@ impl RenderOnce for TabBar {
 				};
 				h_flex()
 					.id(("tab", index))
+					.role(Role::Tab)
+					.aria_label(tab.name)
+					.aria_selected(selected)
+					.aria_position_in_set(index)
+					// The keyboard focus itself stays on the panel the bar belongs to.
+					.when(self.focused && selected, |t| t.aria_active_descendant())
+					.when_some(reader, |t, handler| {
+						t.on_spoken_press(move |window, cx| handler(&index, window, cx))
+					})
 					.relative()
 					// Each tab is exactly as wide as its content, capped at
 					// `TAB_MAX_WIDTH`: a short name gets a snug tab, a long name a
@@ -792,6 +810,9 @@ impl RenderOnce for TabBar {
 			.child(
 				h_flex()
 					.id("tabs")
+					.role(Role::TabList)
+					.aria_label("Playlists")
+					.aria_size_of_set(tab_count)
 					.relative()
 					.flex_1()
 					.min_w_0()
