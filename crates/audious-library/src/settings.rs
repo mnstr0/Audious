@@ -415,6 +415,8 @@ pub enum VisualizerPreset {
 	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
+	/// New Earth was another version of it, so settings saved under that name load as this.
+	#[serde(alias = "new-earth")]
 	Earth,
 	/// Earth in colors from the theme: its band color for space, its accent color for the
 	/// land, and a mix of the two for the sea.
@@ -422,15 +424,11 @@ pub enum VisualizerPreset {
 	/// Earth colored from the playing track's album art, like Dynamic Lines. Tracks without
 	/// art use the Theme Earth colors.
 	DynamicEarth,
-	/// The Earth under great storms, in short directed shots with glare and sun rays. Closer to the
-	/// PS3's Earth visualizer than Earth is, drawn from scratch, and it ignores the music as well.
-	/// Only in its own colors.
-	NewEarth,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 26] = [
+	pub const ALL: [VisualizerPreset; 25] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -456,7 +454,6 @@ impl VisualizerPreset {
 		VisualizerPreset::Earth,
 		VisualizerPreset::ThemeEarth,
 		VisualizerPreset::DynamicEarth,
-		VisualizerPreset::NewEarth,
 	];
 
 	/// True for the presets colored from the playing track's album art.
@@ -502,7 +499,6 @@ impl VisualizerPreset {
 			VisualizerPreset::Earth => "Earth",
 			VisualizerPreset::ThemeEarth => "Theme Earth",
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
-			VisualizerPreset::NewEarth => "New Earth",
 		}
 	}
 
@@ -535,7 +531,6 @@ impl VisualizerPreset {
 			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
-			VisualizerPreset::NewEarth => "Storms, sunrises and glare, filmed from orbit.",
 		}
 	}
 }
@@ -1793,7 +1788,6 @@ mod tests {
 			(VisualizerPreset::Earth, r#""earth""#),
 			(VisualizerPreset::ThemeEarth, r#""theme-earth""#),
 			(VisualizerPreset::DynamicEarth, r#""dynamic-earth""#),
-			(VisualizerPreset::NewEarth, r#""new-earth""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1802,6 +1796,12 @@ mod tests {
 			assert_eq!(loaded, preset);
 			assert!(VisualizerPreset::ALL.contains(&preset));
 		}
+	}
+
+	#[test]
+	fn the_old_new_earth_name_loads_as_earth() {
+		let loaded: VisualizerPreset = serde_json::from_str(r#""new-earth""#).unwrap();
+		assert_eq!(loaded, VisualizerPreset::Earth);
 	}
 
 	#[test]

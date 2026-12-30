@@ -36,11 +36,13 @@ use gpui::{
 	PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px,
 };
 
+use crate::earth_air::AIR_HEIGHT;
 use crate::earth_corona::Corona;
 use crate::earth_eclipse::eclipse_in;
 use crate::earth_globe::{
-	Aim, Camera, Outline, Vector, degrees, disc_outline, dot, fill_path, fill_path_by,
-	layer_shapes, length, limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
+	Aim, Camera, Outline, Vector, degrees, disc_outline, dot, fill_path, fill_path_by, latitude_of,
+	layer_shapes, length, limb_at, longitude_of, map_place, normalised, plus, project, scaled,
+	stretched_unit,
 };
 use crate::earth_grain::paint_grain;
 use crate::earth_land::{
@@ -49,21 +51,19 @@ use crate::earth_land::{
 };
 use crate::earth_light::{Light, air_over_edge};
 use crate::earth_lights::{THREADS, TOWNS};
-use crate::earth_maps::{Maps, Rgb, in_layer, inside};
+use crate::earth_maps::{Maps, Rgb, blend, in_layer, inside};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
 use crate::earth_shots::{
 	ECLIPSE_SECONDS, EclipseShot, eclipse_shot_at, eclipse_turn, rounds, shot_at, shots_ended,
 	showing,
 };
 use crate::earth_sky::{
-	AirAhead, DOT_POINTS, MOON_RADIUS, Sky, circle, dot_outline, moon_from, paint_flash,
-	paint_moon, paint_planets, paint_stars, paint_sun, sky_at,
+	DOT_POINTS, MOON_RADIUS, Sky, circle, dot_outline, moon_from, paint_flash, paint_moon,
+	paint_planets, paint_stars, paint_sun, sky_at,
 };
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
 use crate::lines::eased;
-use crate::new_earth;
-use crate::new_earth_light::AIR_HEIGHT;
 use crate::state::Transport;
 use crate::valleys::smoothstep;
 
@@ -178,8 +178,8 @@ const ICE_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.004,
 	bright: 0.008,
 };
-/// The same as New Earth's: the clouds are so finely torn that being more exact about the bright
-/// ones takes longer than there is, and doesn't show.
+/// The clouds are so finely torn that being more exact about the bright ones takes longer than
+/// there is, and doesn't show.
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.008,
 	bright: 0.016,
@@ -251,7 +251,7 @@ pub enum EarthColors {
 /// The colors (see [`Rgb`]) of dry grassland, near-desert, bare sand and the palest dunes, and how
 /// strongly each is painted: see-through, so the ground's texture and the hills show in the desert.
 /// These are for the theme's and cover's colors, which only take how light they are. Earth's own
-/// colors are the deeper ones of [`crate::new_earth`], as a satellite sees them.
+/// colors are the deeper ones of [`NATURAL_DRY`] and [`NATURAL_HEIGHTS`], as a satellite sees them.
 const DRY: [(Rgb, f32); 4] = [
 	([0.50, 0.42, 0.24], 0.4),
 	([0.66, 0.51, 0.31], 0.42),
@@ -264,6 +264,28 @@ const HEIGHTS: [(Rgb, f32); 3] = [
 	([0.40, 0.29, 0.15], 0.42),
 	([0.42, 0.30, 0.19], 0.55),
 ];
+/// In Earth's own colors: land right at the globe's edge, where the soft colors stop short.
+const NATURAL_PLAIN_LAND: Rgb = [0.25, 0.26, 0.15];
+/// In Earth's own colors: dry grassland, near-desert, sand and the palest dunes, and how
+/// strongly each is painted: the ground's own texture shows through.
+const NATURAL_DRY: [(Rgb, f32); 4] = [
+	([0.52, 0.42, 0.26], 0.20),
+	([0.67, 0.51, 0.33], 0.20),
+	([0.82, 0.64, 0.43], 0.22),
+	([0.91, 0.76, 0.55], 0.30),
+];
+/// Hills, highlands and high mountains, the same way.
+const NATURAL_HEIGHTS: [(Rgb, f32); 3] = [
+	([0.30, 0.25, 0.14], 0.18),
+	([0.40, 0.31, 0.20], 0.26),
+	([0.47, 0.38, 0.28], 0.38),
+];
+/// How much stronger Earth's own soft colors are made.
+const RICHER: f32 = 1.35;
+/// The red earth of Australia: its color, its middle (degrees) and how far it reaches.
+const RED_EARTH: Rgb = [0.62, 0.30, 0.15];
+const RED_MIDDLE: (f32, f32) = (131.0, -25.0);
+const RED_REACH: (f32, f32) = (15.0, 8.0);
 /// The slopes round each height band: how far its lit and shadowed edges reach out from it (a
 /// share of the globe's radius), and how strong the shadow and the light are.
 const SLOPE: f32 = 0.0012;
@@ -350,7 +372,7 @@ impl EarthColors {
 	/// The land at `place`, whose climate's color is `climate`.
 	fn land(self, climate: Rgb, place: Vector) -> Rgb {
 		match self {
-			EarthColors::Natural => new_earth::land_color(climate, place),
+			EarthColors::Natural => natural_land(climate, place),
 			_ => self.ground(climate),
 		}
 	}
@@ -358,7 +380,7 @@ impl EarthColors {
 	/// Land with no map to say what it is like.
 	fn plain_land(self) -> Rgb {
 		match self {
-			EarthColors::Natural => new_earth::PLAIN_LAND,
+			EarthColors::Natural => NATURAL_PLAIN_LAND,
 			_ => self.ground(PLAIN_LAND),
 		}
 	}
@@ -366,7 +388,7 @@ impl EarthColors {
 	/// The dry land's real colors, and how strongly each is painted (see [`DRY`]).
 	fn dry(self) -> [(Rgb, f32); 4] {
 		match self {
-			EarthColors::Natural => new_earth::DRY,
+			EarthColors::Natural => NATURAL_DRY,
 			_ => DRY,
 		}
 	}
@@ -374,7 +396,7 @@ impl EarthColors {
 	/// The same for the heights (see [`HEIGHTS`]).
 	fn heights(self) -> [(Rgb, f32); 3] {
 		match self {
-			EarthColors::Natural => new_earth::HEIGHTS,
+			EarthColors::Natural => NATURAL_HEIGHTS,
 			_ => HEIGHTS,
 		}
 	}
@@ -642,7 +664,7 @@ impl EarthSheets {
 }
 
 /// The map's outlines, placed on the globe.
-pub struct GlobeMap {
+struct GlobeMap {
 	pub land: Vec<Outline>,
 	pub water: Vec<Outline>,
 	pub shelf: Vec<Outline>,
@@ -659,7 +681,7 @@ pub struct GlobeMap {
 
 /// The map placed on the globe, worked out the first time it is needed, then kept, so each
 /// frame only has to work out where the camera sees it.
-pub fn globe_map() -> &'static GlobeMap {
+fn globe_map() -> &'static GlobeMap {
 	static MAP: OnceLock<GlobeMap> = OnceLock::new();
 	MAP.get_or_init(|| {
 		let place = |outlines: &[&[i16]]| -> Vec<Outline> {
@@ -771,15 +793,7 @@ fn paint_covered_sun(picture: Picture, sheets: &EarthSheets, window: &mut Window
 	let Some(corona) = Corona::new(camera, sky, colors) else {
 		return;
 	};
-	paint_stars(
-		bounds,
-		camera,
-		sky.stars,
-		corona.darkness(),
-		AirAhead::Dims,
-		colors,
-		window,
-	);
+	paint_stars(bounds, camera, sky.stars, corona.darkness(), colors, window);
 	sheets.shown.light.paint(sheets.share(scene), window);
 	corona.paint_discs(window);
 }
@@ -810,10 +824,10 @@ fn paint_globe(
 	);
 	let share = sheets.share(scene);
 	let exposure = light.exposure();
-	let (stars, air) = (exposure.max(1.0), AirAhead::Dims);
-	paint_stars(bounds, camera, sky.stars, stars, air, colors, window);
-	paint_planets(bounds, camera, sky, stars, air, colors, window);
-	paint_moon(camera, sky, air, colors, window);
+	let stars = exposure.max(1.0);
+	paint_stars(bounds, camera, sky.stars, stars, colors, window);
+	paint_planets(bounds, camera, sky, stars, colors, window);
+	paint_moon(camera, sky, colors, window);
 	window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
 	paint_plain_land(camera, colors, window);
 	sheets.shown.land.paint(share, window);
@@ -1095,7 +1109,7 @@ fn paint_land_layers(camera: Camera, sun: Vector, colors: EarthColors, window: &
 /// Which way, and how far (pixels), a height's lit edge reaches out towards the sun on screen;
 /// its shadowed edge reaches the other way. `None` with the sun straight behind the camera or in
 /// front of it, where slopes are lit evenly all round.
-pub fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
+fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 	let (x, y) = (dot(sun, camera.right), -dot(sun, camera.up));
 	let sideways = x.hypot(y);
 	if sideways < 0.05 {
@@ -1109,7 +1123,7 @@ pub fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 /// Paint `shapes` (from [`layer_shapes`]) as one shape in `color`, moved by `offset` (pixels):
 /// where one outline lies inside another, it cuts a hole, and one inside that fills it again.
 /// Shapes wholly outside the picture are left out, as working out a shape takes a while.
-pub fn paint_shapes(
+fn paint_shapes(
 	shapes: &[Vec<Point<Pixels>>],
 	offset: (f32, f32),
 	color: Hsla,
@@ -1352,7 +1366,7 @@ fn straight_across(from: Point<Pixels>, to: Point<Pixels>, along: Point<Pixels>)
 
 /// A gradient for a shape filling `bounds`: clear at the first of the `ends` and before it, and
 /// `color` at the second and beyond.
-pub fn fade_between(
+fn fade_between(
 	bounds: Bounds<Pixels>,
 	ends: (Point<Pixels>, Point<Pixels>),
 	color: Hsla,
@@ -1458,9 +1472,28 @@ fn rim_angles(look: impl Fn(f32) -> [[f32; 2]; 3]) -> Vec<f32> {
 	angles
 }
 
+/// The land at `place`, whose climate's color is `climate`, as a satellite's camera sees it: deeper
+/// and less yellow than from nearby, and red in the middle of Australia.
+fn natural_land(climate: Rgb, place: Vector) -> Rgb {
+	let [r, g, b] = climate;
+	// Forest is darkest; bare ground keeps its brightness.
+	let green = smoothstep(0.0, 0.08, g - r);
+	let deep = 0.88 - 0.28 * green;
+	let color = [r * deep, g * (deep + 0.02), b * (deep + 0.06)];
+	// Richer, as the air between will pale it.
+	let grey = 0.3 * color[0] + 0.59 * color[1] + 0.11 * color[2];
+	let color = color.map(|c| (grey + RICHER * (c - grey)).clamp(0.0, 1.0));
+	let (longitude, latitude) = (longitude_of(place), latitude_of(place));
+	let (x, y) = (
+		(longitude.to_degrees() - RED_MIDDLE.0) / RED_REACH.0,
+		(latitude.to_degrees() - RED_MIDDLE.1) / RED_REACH.1,
+	);
+	blend(color, RED_EARTH, 0.75 * (-x * x - y * y).exp())
+}
+
 /// The place on the round globe seen at `(x, y)` on screen, or `None` if that is past the
 /// globe's edge or within about `margin` pixels of it.
-pub fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector> {
+fn place_seen(camera: Camera, x: f32, y: f32, margin: f32) -> Option<Vector> {
 	let direction = normalised(camera.ray(x, y));
 	let from = camera.round_at;
 	let nearest = -dot(from, direction);

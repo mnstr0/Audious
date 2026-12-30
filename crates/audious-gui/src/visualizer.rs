@@ -65,9 +65,6 @@
 //! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
 //! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colors.
-//! - **New Earth**: the planet under great storms, in short directed shots with a sun of their own,
-//!   with glare, sun rays and air colored by how it scatters light (see [`crate::new_earth`]).
-//!   Closer to the PS3's Earth than Earth is, and it ignores the music as well.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -89,15 +86,13 @@ use crate::canyons::{self, CanyonsScene};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
-use crate::earth_maps::{Ground, Maps};
+use crate::earth_maps::Maps;
 use crate::earth_sky::unix_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
-use crate::new_earth::{NewEarthScene, NewEarthSheets, paint_new_earth};
-use crate::new_earth_weather::Weather;
 use crate::new_lines::{Glitter, Sky, paint_new_lines};
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
@@ -359,13 +354,6 @@ pub struct VisualizerPanel {
 	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
 	/// [`earth_hidden`]).
 	earth_opened: Option<Instant>,
-	/// For New Earth: its film, when it was last moved on, and its sheets, like Earth's.
-	new_earth: Option<NewEarthScene>,
-	last_new_earth: Option<Instant>,
-	new_earth_sheets: Rc<RefCell<NewEarthSheets>>,
-	/// For New Earth: the clouds of this visit, or `None` until they are ready (see
-	/// [`Self::arrive_at_new_earth`]).
-	new_earth_weather: Option<Arc<Weather>>,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
@@ -421,10 +409,6 @@ impl VisualizerPanel {
 			earth_maps: Vec::new(),
 			earth_maps_asked: false,
 			earth_opened: None,
-			new_earth: None,
-			last_new_earth: None,
-			new_earth_sheets: Rc::default(),
-			new_earth_weather: None,
 			last_preset: None,
 			last_frame: Instant::now(),
 			awaiting_frame: false,
@@ -1063,80 +1047,6 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For New Earth: start another film (see [`NewEarthScene::after`]), and have its clouds worked
-	/// out on a background thread, as that takes a noticeable moment.
-	fn arrive_at_new_earth(&mut self, cx: &mut Context<Self>) {
-		// Only the seed's last digits are wanted: they change the fastest.
-		let scene = NewEarthScene::after(self.new_earth, seed() as u32);
-		self.new_earth = Some(scene);
-		self.last_new_earth = None;
-		self.earth_opened = None;
-		self.new_earth_weather = None;
-		let weather = cx.background_executor().spawn(async move {
-			// The ground's maps are made ready here too, or the first frame would wait for them.
-			Ground::shared();
-			Weather::new(scene.weather())
-		});
-		cx.spawn(async move |this, cx| {
-			let weather = weather.await;
-			// This only fails if the window has closed meanwhile.
-			this.update(cx, |this, cx| {
-				// Unless another visit has begun since.
-				if this.new_earth.map(NewEarthScene::weather) == Some(scene.weather()) {
-					this.new_earth_weather = Some(Arc::new(weather));
-					cx.notify();
-				}
-			})
-			.ok();
-		})
-		.detach();
-	}
-
-	/// For New Earth: move the film on, as [`Self::update_earth`] does for Earth.
-	fn update_new_earth(&mut self, cx: &Context<Self>) -> bool {
-		let now = Instant::now();
-		let elapsed = self
-			.last_new_earth
-			.map_or(Duration::ZERO, |last| now - last);
-		let transport = self.state.read(cx).transport;
-		let moving = self
-			.new_earth
-			.as_mut()
-			.is_some_and(|earth| earth.advance(elapsed, transport));
-		self.last_new_earth = moving.then_some(now);
-		moving
-	}
-
-	fn render_new_earth(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		// Another pointer to the same clouds, not a copy of them.
-		let weather = self.new_earth_weather.clone();
-		self.earth_opened = weather
-			.as_ref()
-			.map(|_| self.earth_opened.unwrap_or_else(Instant::now));
-		let hidden = earth_hidden(self.earth_opened.map(|opened| opened.elapsed()));
-		// Even while paused, the fade has to run to its end.
-		let fading = weather.is_some() && hidden > 0.0;
-		// The film waits for its clouds, so that none of it is missed.
-		if weather.is_some() && self.update_new_earth(cx) || fading {
-			self.request_next_frame(window, cx);
-		}
-		let scene = self.new_earth.unwrap_or_default();
-		let sheets = Rc::clone(&self.new_earth_sheets);
-		canvas(
-			|_, _, _| {},
-			move |bounds, _, window, _| {
-				if let Some(weather) = &weather {
-					paint_new_earth(bounds, scene, weather, &mut sheets.borrow_mut(), window);
-				}
-				if hidden > 0.0 {
-					window.paint_quad(fill(bounds, black().opacity(hidden)));
-				}
-			},
-		)
-		.size_full()
-		.into_any_element()
-	}
-
 	fn render_canyons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
 		if self.update_canyons(cx) {
 			self.request_next_frame(window, cx);
@@ -1204,9 +1114,6 @@ impl Render for VisualizerPanel {
 		let preset = self.state.read(cx).settings.visualizer_preset;
 		if arrives_at_earth(self.last_preset, preset) {
 			self.arrive_at_earth();
-		}
-		if preset == VisualizerPreset::NewEarth && self.last_preset != Some(preset) {
-			self.arrive_at_new_earth(cx);
 		}
 		if self.last_preset.is_some_and(is_spectrogram) && !is_spectrogram(preset) {
 			self.spectrogram.borrow_mut().clear(window, cx);
@@ -1306,10 +1213,6 @@ impl Render for VisualizerPanel {
 				self.shown = None;
 				self.render_earth(EarthColors::Natural, window, cx)
 			}
-			VisualizerPreset::NewEarth => {
-				self.shown = None;
-				self.render_new_earth(window, cx)
-			}
 			VisualizerPreset::ThemeEarth => {
 				self.shown = None;
 				let colors = theme_earth_colors(cx);
@@ -1348,8 +1251,7 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::NewLines
 			| VisualizerPreset::Valleys
 			| VisualizerPreset::Canyons
-			| VisualizerPreset::Earth
-			| VisualizerPreset::NewEarth => black(),
+			| VisualizerPreset::Earth => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}

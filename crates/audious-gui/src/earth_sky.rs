@@ -27,6 +27,7 @@ use gpui::{
 };
 
 use crate::earth::EarthColors;
+use crate::earth_air::{AIR_HEIGHT, left_past_edge};
 use crate::earth_eclipse::{covered_by_earth, moon_at, near_earths_shadow};
 use crate::earth_globe::{
 	Camera, Vector, cross, degrees, dot, fill_path, length, limb_point, normalised, plus,
@@ -38,7 +39,6 @@ use crate::earth_moon_path::moon_on_path;
 use crate::earth_planets::{Planet, planets_at};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
-use crate::new_earth_light::{AIR_HEIGHT, left_past_edge};
 use crate::valleys::{lerp, smoothstep};
 
 /// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
@@ -529,33 +529,17 @@ fn hidden_by_globe(camera: Camera, direction: Vector, reach: f32) -> bool {
 	camera.clearance(direction) + 1.2 * reach / camera.focal * distance < 1.0
 }
 
-/// What the air in front of something far away does to its light.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum AirAhead {
-	/// Nothing: whatever is painted over it later does that.
-	Clear,
-	/// By the globe's edge the light has to come through the air, which dims and reddens it.
-	Dims,
-}
-
-impl AirAhead {
-	/// How much of each color of the light from `direction` gets to the `camera`, as a screen shows
-	/// it.
-	fn lets_through(self, camera: Camera, direction: Vector) -> Rgb {
-		match self {
-			AirAhead::Clear => [1.0; 3],
-			AirAhead::Dims => {
-				let above = (camera.clearance(direction) - 1.0) / AIR_HEIGHT;
-				left_past_edge(above).map(|left| left.powf(1.0 / SCREEN_GAMMA))
-			}
-		}
-	}
+/// How much of each color of the light from far away in `direction` gets to the `camera`, as a
+/// screen shows it. By the globe's edge it has to come through the air, which dims and reddens it.
+fn left_by_air(camera: Camera, direction: Vector) -> Rgb {
+	let above = (camera.clearance(direction) - 1.0) / AIR_HEIGHT;
+	left_past_edge(above).map(|left| left.powf(1.0 / SCREEN_GAMMA))
 }
 
 /// Paint the real stars, in their places over the globe going by `axes`,
 /// in their real colors, more or less bright with the camera's `exposure`. They are painted
 /// before the globe, which covers the ones behind it. Stars outside the picture (`bounds`) are
-/// skipped. By the globe's edge the `air` dims them.
+/// skipped. By the globe's edge the air dims them.
 ///
 /// They are paths, not quads with round corners: GPUI moves a quad's edges to whole pixels,
 /// which makes dots this small blocky and jumpy. Each has a color of its own, so each is a
@@ -565,7 +549,6 @@ pub fn paint_stars(
 	camera: Camera,
 	axes: StarAxes,
 	exposure: f32,
-	air: AirAhead,
 	colors: EarthColors,
 	window: &mut Window,
 ) {
@@ -580,7 +563,6 @@ pub fn paint_stars(
 			camera,
 			axes.place(home),
 			look,
-			air,
 			colors.star(real),
 			window,
 		);
@@ -593,7 +575,6 @@ pub fn paint_planets(
 	camera: Camera,
 	sky: Sky,
 	exposure: f32,
-	air: AirAhead,
 	colors: EarthColors,
 	window: &mut Window,
 ) {
@@ -602,7 +583,7 @@ pub fn paint_planets(
 		let clear = clear_of_glare(direction, sky.sun, sun_shows(camera, sky.sun));
 		let look = planet_look(star_light(planet.magnitude) * exposure * clear);
 		let color = colors.star(star_color(planet.color_index));
-		paint_star(bounds, camera, direction, look, air, color, window);
+		paint_star(bounds, camera, direction, look, color, window);
 	}
 }
 
@@ -623,13 +604,12 @@ fn planet_look(light: f32) -> (f32, f32) {
 }
 
 /// Paint the dot of a star or planet in `direction`, `look` (diameter and opacity) big and bright,
-/// dimmed by the `air`, unless it is outside the picture (`bounds`) or behind the globe.
+/// dimmed by the air, unless it is outside the picture (`bounds`) or behind the globe.
 fn paint_star(
 	bounds: Bounds<Pixels>,
 	camera: Camera,
 	direction: Vector,
 	look: (f32, f32),
-	air: AirAhead,
 	color: Hsla,
 	window: &mut Window,
 ) {
@@ -642,7 +622,7 @@ fn paint_star(
 		return;
 	}
 	// A dot this small shows no color of its own by the edge, so only its brightness changes.
-	let [_, left, _] = air.lets_through(camera, direction);
+	let [_, left, _] = left_by_air(camera, direction);
 	if let Some(path) = fill_path(&[&dot_outline(x, y, diameter)]) {
 		window.paint_path(path, color.opacity(alpha * left));
 	}
@@ -654,20 +634,14 @@ fn paint_star(
 /// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
 /// ball's roundness all come from the light, and the night side keeps a faint earthshine. In a
 /// lunar eclipse the Earth's shadow creeps over it and turns it copper (see [`copper`]). As it sets
-/// behind the globe's edge, the `air` dims and reddens it from below.
+/// behind the globe's edge, the air dims and reddens it from below.
 ///
 /// The tiles stick out past the Moon's edge. A ring of plain space over them then cuts out a
 /// clean circle.
 ///
 /// They are paths, not one image: GPUI moves images to whole pixels of the screen, and the Moon
 /// drifts so slowly that it would visibly jump from one to the next.
-pub fn paint_moon(
-	camera: Camera,
-	sky: Sky,
-	air: AirAhead,
-	colors: EarthColors,
-	window: &mut Window,
-) {
+pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let (moon, away) = moon_from(camera, sky);
 	let Some((x, y, radius)) = moon_on_screen(camera, moon, away) else {
 		return;
@@ -719,7 +693,7 @@ pub fn paint_moon(
 			};
 			let middle = corner(seen_e, seen_n);
 			let seen_at = camera.true_ray(middle.x.into(), middle.y.into());
-			let color = dimmed(color, space, air.lets_through(camera, seen_at));
+			let color = dimmed(color, space, left_by_air(camera, seen_at));
 			// Each tile reaches one further right and down, under the tiles painted after it, so
 			// that no space shows through the seams.
 			let (left, right) = (e - half, e + 3.0 * half);
@@ -1416,14 +1390,12 @@ mod tests {
 	#[test]
 	fn the_air_dims_what_is_right_by_the_globes_edge_and_nothing_else() {
 		let c = camera_at(0.0);
-		let left = |past: f32| AirAhead::Dims.lets_through(c, beside_edge(c, past));
+		let left = |past: f32| left_by_air(c, beside_edge(c, past));
 		assert!(left(0.0).iter().all(|left| *left < 0.4));
 		assert!(left(0.1).iter().all(|left| *left > 0.99));
 		// Away from the Earth there is no air at all.
-		let away = AirAhead::Dims.lets_through(c, scaled(c.forward, -1.0));
+		let away = left_by_air(c, scaled(c.forward, -1.0));
 		assert!(away.iter().all(|left| *left > 0.99));
-		let clear = AirAhead::Clear.lets_through(c, beside_edge(c, 0.0));
-		assert_eq!(clear, [1.0; 3]);
 		// The Moon turns orange there, and what is left of it goes over into space.
 		let (moon, space) = (EarthColors::Natural.moon(), EarthColors::Natural.space());
 		let low = dimmed(moon, space, left(0.005)).to_rgb();

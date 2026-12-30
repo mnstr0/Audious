@@ -1,4 +1,4 @@
-//! The weather in the Earth and New Earth visualizers: a map of the clouds round the whole globe.
+//! The weather in the Earth visualizer: a map of the clouds round the whole globe.
 //!
 //! The clouds the PS3 wraps round its Earth are a satellite's: storms wound into spirals with long
 //! fronts trailing behind them, sheets of fine dapples over the cooler seas, and clumps of

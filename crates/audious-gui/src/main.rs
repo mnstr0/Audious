@@ -19,6 +19,7 @@ mod color_picker;
 mod cover;
 mod cover_picker;
 mod earth;
+mod earth_air;
 mod earth_corona;
 mod earth_eclipse;
 mod earth_globe;
@@ -36,6 +37,7 @@ mod earth_shots;
 mod earth_sky;
 mod earth_snow;
 mod earth_stars;
+mod earth_weather;
 mod effects_dialog;
 mod equalizer_dialog;
 mod format;
@@ -55,10 +57,6 @@ mod media_controls;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod native_menus;
-mod new_earth;
-mod new_earth_light;
-mod new_earth_shots;
-mod new_earth_weather;
 mod new_lines;
 // Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS,
 // toasts on Windows.

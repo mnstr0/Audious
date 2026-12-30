@@ -177,7 +177,7 @@ const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizer
 /// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
 const PS3_TEXT: &str = "The Lines, Ribbons, Valleys and Earth visualizers (with their Theme and \
-	Dynamic versions), New Lines, Canyons and New Earth are inspired by the music visualizers and the menu's background wave on \
+	Dynamic versions), New Lines and Canyons are inspired by the music visualizers and the menu's background wave on \
 	the PlayStation 3: silk woven from glowing threads over a sky that follows the time of day, a \
 	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
@@ -1037,7 +1037,6 @@ mod tests {
 			"Valleys",
 			"Canyons",
 			"Earth",
-			"New Earth",
 		] {
 			assert!(
 				PS3_TEXT.contains(visualizer),

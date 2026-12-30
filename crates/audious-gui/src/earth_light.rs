@@ -2,8 +2,8 @@
 //! for any line of sight and drawn as one sheet over the globe.
 //!
 //! **Air.** A haze thickens towards the globe's edge, where we look through the air at a slant.
-//! Its colors aren't painted on: they come from how much air sunlight has crossed, worked out as
-//! for New Earth (see [`scattered_light`] and [`crate::new_earth_light`]). So it is blue by day,
+//! Its colors aren't painted on: they come from how much air sunlight has crossed (see
+//! [`scattered_light`] and [`crate::earth_air`]). So it is blue by day,
 //! orange where day meets night with blue above, and it burns round a low sun. Only how solid it
 //! looks is our own choice, to keep the middle of the globe clear. The thickest air, right by the
 //! edge and a little way out into space, is drawn apart, as it is too fine for a sheet (see
@@ -15,7 +15,7 @@
 //! [`sunlight_table`]). The light of land and clouds far away turns a little warmer in the same way,
 //! as it crosses the air to us (see [`warmed_by_air`]).
 //!
-//! **Clouds** ([`crate::new_earth_weather`]) float over the ground, are lit by the same reddened
+//! **Clouds** ([`crate::earth_weather`]) float over the ground, are lit by the same reddened
 //! sunlight, brighter on the side facing the sun, and cast shadows away from it. They turn
 //! warm at sunset (see [`Light::cloud_sunlight`]), while the ground below fades through blue.
 //!
@@ -35,6 +35,10 @@
 use std::sync::OnceLock;
 
 use crate::earth::EarthColors;
+use crate::earth_air::{
+	AIR_HEIGHT, Glow, air_crossed, air_light, filtered, ozone_crossed, ozone_left,
+	scattered_our_way, sun_past_edge, sunlight_on_ground, through_ozone,
+};
 use crate::earth_eclipse::{MoonShadow, covered_by_earth, moon_at, moon_shadow};
 use crate::earth_globe::{
 	Camera, Vector, dot, length, limb_point, normalised, plus, scaled, stretched_unit,
@@ -43,10 +47,6 @@ use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sheet::Ink;
 use crate::earth_sky::Sky;
 use crate::earth_sky::{flash_place, sun_flash, sun_shows};
-use crate::new_earth_light::{
-	AIR_HEIGHT, Glow, air_crossed, air_light, filtered, ozone_crossed, ozone_left,
-	scattered_our_way, sun_past_edge, sunlight_on_ground, through_ozone,
-};
 use crate::valleys::{lerp, smoothstep};
 
 /// The haze over the globe: how solid it gets at the very edge, and how thick the air is.
@@ -122,7 +122,7 @@ const LAST_HAZE: f32 = 0.028;
 const LAST_SQUARES: f32 = 3.0;
 
 /// How white a cloud in full sunlight is, how dark a shadow it casts, and how strongly its side
-/// facing the sun stands out. The last two are as in New Earth (see [`crate::new_earth_light`]).
+/// facing the sun stands out.
 const CLOUD_WHITE: f32 = 0.95;
 const CLOUD_SHADOW: f32 = 0.72;
 const CLOUD_RELIEF: f32 = 1.1;
@@ -143,14 +143,13 @@ const SHADOW_SOFT: f32 = 1.5;
 const MOST_SPOTS: f32 = 6.0;
 
 /// The sun's reflection on the sea, from its wide shine to its dazzling middle: how tight each part
-/// is, and how strong. Together they are as bright as New Earth's (see [`crate::new_earth_light`]),
-/// but fade out more slowly, as waves spread the real one out. One wide bright part alone would be
-/// burnt out nearly to its edge, and look like a white ball.
+/// is, and how strong. They fade out slowly, as waves spread the real one out. One wide
+/// bright part alone would be burnt out nearly to its edge, and look like a white ball.
 const SHINE: [(f32, f32); 3] = [(22.0, 0.13), (110.0, 0.30), (600.0, 0.80)];
 /// The Moon's, at full Moon.
 const MOONSHINE: f32 = 0.006;
 /// How much stronger both get towards the globe's edge, where we look along the water: it is a
-/// better mirror the flatter light strikes it. As in New Earth (see [`crate::new_earth_light`]).
+/// better mirror the flatter light strikes it.
 const EDGE_MIRROR: f32 = 2.5;
 
 /// The sun's glare in the camera's lens: a tight glow and a wide, faint one. For each, how
@@ -167,8 +166,7 @@ const FLASH_BLOOMS: [(f32, f32); 2] = [(1.0, 0.067), (0.2, 0.285)];
 const FLASH_STREAK: (f32, f32, f32) = (0.45, 0.27, 0.011);
 /// How bright it all is, next to what turns a screen white.
 const FLASH_POWER: f32 = 2.7;
-/// Light above this (after exposure) spills into the glow. How strong that is, next to New Earth's:
-/// its film deepens the shadows, which hides some of it, and this one's doesn't.
+/// Light above this (after exposure) spills into the glow, and how strong that is.
 const SPILLS_ABOVE: f32 = 0.4;
 const GLOW: f32 = 0.5;
 /// How far past the globe's edge the glow reaches into space (Earth radii), and how strongly its
@@ -943,7 +941,7 @@ fn sunlight_table() -> &'static [Rgb] {
 	})
 }
 
-/// The same for the ground, under all of the air: as in New Earth (see [`sunlight_on_ground`]).
+/// The same for the ground, under all of the air (see [`sunlight_on_ground`]).
 fn ground_sunlight_table() -> &'static [Rgb] {
 	static TABLE: OnceLock<Vec<Rgb>> = OnceLock::new();
 	TABLE.get_or_init(|| sun_table(sunlight_on_ground))

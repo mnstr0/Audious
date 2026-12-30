@@ -5,8 +5,8 @@
 //! and the clouds. These are our own versions of that idea. The ground's
 //! color follows the climate at each latitude; dry land and mountains are painted
 //! over it as sharp shapes (see [`crate::earth`]), then the snow and ice (see
-//! [`crate::earth_ice`] for the ice sheets), as a grid would blur them. The clouds are made up, the
-//! same way as New Earth's (see [`crate::new_earth_weather`]), on a finer map of their own.
+//! [`crate::earth_ice`] for the ice sheets), as a grid would blur them. The clouds are made up
+//! (see [`crate::earth_weather`]), on a finer map of their own.
 //!
 //! Each map of the ground is a grid of [`COLUMNS`] by [`ROWS`] squares, a quarter of a degree
 //! each. Working them out takes a moment, so it is done away from the window (see [`Maps::new`]). The ground is
@@ -19,8 +19,8 @@ use std::thread;
 use crate::earth_globe::{Vector, degrees};
 use crate::earth_ice::IceSheets;
 use crate::earth_land::{ICE, LAND, NEAR_DESERT, SAND, WATER};
+use crate::earth_weather::Weather;
 use crate::lines::unit;
-use crate::new_earth_weather::Weather;
 use crate::valleys::smoothstep;
 
 /// How many squares the maps are across and down.
