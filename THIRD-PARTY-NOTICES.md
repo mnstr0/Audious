@@ -464,8 +464,8 @@ affiliated with or endorsed by ESA.
 
 ## Planet positions and brightness (NASA/JPL; Mallama and Hilton)
 
-`earth_planets.rs` works out where Mercury, Venus, Mars, Jupiter and Saturn are in the Earth
-visualizers' sky, and how bright they look, with formulas and figures from:
+`earth_planets.rs` works out where Mercury, Venus, Mars, Jupiter, Saturn and Uranus are in the
+Earth visualizers' sky, and how bright they look, with formulas and figures from:
 
 > E. M. Standish and J. G. Williams, 1992: *Approximate Positions of the Planets*, published
 > by the Solar System Dynamics group, Jet Propulsion Laboratory, California Institute of
@@ -481,5 +481,5 @@ The tests compare the results with positions and magnitudes from JPL's
 Neither source states a licence for its formulas and figures. Only those are used: the code is
 our own, and no text, code or images were copied. They are credited here as a courtesy and so
 that they can be checked. Changes made: the finer effects in the brightness formulas (such as
-Mars's turning) are left out. Audious is not affiliated with or endorsed by NASA, JPL, Caltech
+Mars's turning and Uranus's lean) are left out. Audious is not affiliated with or endorsed by NASA, JPL, Caltech
 or the authors.
