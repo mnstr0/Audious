@@ -119,6 +119,24 @@ const THREAD_HEART: f32 = 0.65;
 /// The glow of a soft town: how wide it is as a share of the town's dot, and how opaque.
 const TOWN_GLOW: (f32, f32) = (1.8, 0.45);
 
+/// The color of the faintest city lights and of every glow, and of the brightest hearts of cities,
+/// in the natural colors: from warm gold to a paler one. Street lamps look warm from space, but
+/// a deeper orange was too much.
+const LAMPS: (Hsla, Hsla) = (
+	Hsla {
+		h: 34.5 / 360.0,
+		s: 0.82,
+		l: 0.63,
+		a: 1.0,
+	},
+	Hsla {
+		h: 40.5 / 360.0,
+		s: 0.85,
+		l: 0.755,
+		a: 1.0,
+	},
+);
+
 /// The opacity of a thread along the faintest way, and along a fully lit one between two of
 /// the brightest towns.
 const THREAD_ALPHA: (f32, f32) = (0.07, 0.5);
@@ -420,10 +438,10 @@ impl EarthColors {
 		}
 	}
 
-	/// City lights on the night side.
-	fn lights(self) -> Hsla {
+	/// City lights on the night side, as strong as `strength` (0 to 1, see [`LAMPS`]).
+	fn lights(self, strength: f32) -> Hsla {
 		match self {
-			EarthColors::Natural => hsla(42.5 / 360.0, 0.62, 0.79, 1.0),
+			EarthColors::Natural => mix(LAMPS.0, LAMPS.1, strength),
 			EarthColors::Theme { accent, .. } => accent,
 			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
@@ -1575,7 +1593,8 @@ fn paint_threads(
 		let Some(paths) = paths else {
 			continue;
 		};
-		let alpha = (shade_opacity(shade) * exposure).min(1.0);
+		let strength = shade_opacity(shade);
+		let alpha = (strength * exposure).min(1.0);
 		for (path, opaque) in [
 			(paths.glow, THREAD_GLOW.1),
 			(paths.soft, THREAD_HEART),
@@ -1583,7 +1602,7 @@ fn paint_threads(
 		] {
 			// Building only fails for a broken shape; then there's nothing to draw.
 			if let Ok(path) = path.build() {
-				window.paint_path(path, colors.lights().opacity(alpha * opaque));
+				window.paint_path(path, colors.lights(strength).opacity(alpha * opaque));
 			}
 		}
 	}
@@ -1683,8 +1702,9 @@ fn paint_towns(
 		let outlines: Vec<&[Point<Pixels>]> = dots.iter().map(|dot| dot.as_slice()).collect();
 		// "Non-zero" keeps a spot filled where two dots overlap.
 		if let Some(path) = fill_path_by(&outlines, FillRule::NonZero) {
-			let alpha = (town_shade_opacity(shade) * exposure).min(1.0);
-			window.paint_path(path, colors.lights().opacity(alpha));
+			let strength = town_shade_opacity(shade);
+			let alpha = (strength * exposure).min(1.0);
+			window.paint_path(path, colors.lights(strength).opacity(alpha));
 		}
 	}
 }
@@ -1731,7 +1751,7 @@ fn paint_glow(
 		circle(x, y, width),
 		Corners::all(px(width / 2.0)),
 		&[BoxShadow {
-			color: colors.lights().opacity(alpha),
+			color: colors.lights(0.0).opacity(alpha),
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(blur),
 			spread_radius: px(0.0),
@@ -2261,6 +2281,16 @@ mod tests {
 		for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
 			assert!(lit >= 20, "{a} to {b} is only {lit}% lit");
 		}
+	}
+
+	#[test]
+	fn only_the_brightest_city_lights_are_pale() {
+		let [faint, middling, bright] =
+			[0.0, 0.5, 1.0].map(|strength| EarthColors::Natural.lights(strength).to_rgb());
+		// Gold: more red than green, and far more than blue.
+		assert!(faint.r > 1.2 * faint.g && faint.r > 2.0 * faint.b);
+		assert!(bright.g > middling.g && middling.g > faint.g);
+		assert!(bright.b < 0.7 * bright.r, "still warm, not white");
 	}
 
 	#[test]
