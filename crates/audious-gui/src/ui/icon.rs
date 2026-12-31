@@ -123,9 +123,10 @@ impl RenderOnce for IconName {
 }
 
 /// How long one pulse of an icon takes, from its normal color to the other one and back.
-const PULSE_PERIOD: Duration = Duration::from_millis(3200);
+const PULSE_PERIOD: Duration = Duration::from_millis(1600);
 /// How many times a second a pulse moves on. Each step makes the graphics card draw the window
-/// again, so it is kept low; the slow [`PULSE_PERIOD`] keeps each step's color change small.
+/// again, so it is kept low; a [`PULSE_PERIOD`] of over a second keeps each step's color change
+/// small.
 const PULSE_STEPS_PER_SECOND: f32 = 10.0;
 
 /// An icon with an optional fixed size and color.
