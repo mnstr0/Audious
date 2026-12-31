@@ -53,6 +53,7 @@ A local hi-res music player for Linux, written in Rust, with early, experimental
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the release cover across the top, playlist tabs and the track list with the library strip below them, and the now-playing strip with the release cover and bit-perfect output details along the bottom, above the seek bar" width="400">
+	<img src="assets/screenshots/audious-gui-earth-portrait.png" alt="Audious in portrait with an Earth visualizer on top, city lights glowing on the night side among the stars, above the playlist tabs, the track list and the now-playing strip with release art" width="400">
 </p>
 
 **Terminal player**
