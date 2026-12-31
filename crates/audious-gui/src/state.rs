@@ -1039,9 +1039,9 @@ impl AppState {
 		self.send_setting_changes(&before);
 	}
 
-	/// Switch bit-perfect mode on (every effect and ReplayGain off, remembering which were on)
-	/// or off (those effects back on), and tell the engine. Returns `true` if the mode is now
-	/// on.
+	/// Switch bit-perfect mode on (ReplayGain and every effect but skip silence off, remembering
+	/// which were on) or off (those effects back on), and tell the engine. Returns `true` if the
+	/// mode is now on.
 	pub fn toggle_bit_perfect(&mut self) -> bool {
 		if self.settings.bit_perfect_mode() {
 			self.update_settings(|settings| settings.leave_bit_perfect());
@@ -1259,17 +1259,6 @@ impl AppState {
 			Some((row, position)) => self.play_playlist_at(playlist, row, Some(position)),
 			None => self.play_playlist_from_start(playlist),
 		}
-	}
-
-	/// Play the shown playlist (Shift+F) from the track it was left paused on, or from the top
-	/// if it has none. Does nothing if it is the playlist already playing or paused: that one
-	/// is controlled with Space and Shift+Space only.
-	pub fn play_shown_playlist(&mut self) {
-		let shown = self.session.active;
-		if self.playing_playlist == Some(shown) && self.transport != Transport::Stopped {
-			return;
-		}
-		self.play_playlist_from_last_played(shown);
 	}
 
 	/// The row and position playlist `playlist` was last playing at, if that track is still in
@@ -2759,6 +2748,9 @@ pub(crate) mod tests {
 		state.toggle_bit_perfect();
 		state.update_settings(|settings| settings.crossfade_seconds = 3);
 		assert!(state.settings.bit_perfect_mode());
+		// Neither does skip silence, which leaves the samples that play untouched.
+		state.update_settings(|settings| settings.skip_silence = true);
+		assert!(state.settings.bit_perfect_mode());
 	}
 
 	#[test]
@@ -2892,6 +2884,7 @@ pub(crate) mod tests {
 				sample_rate: 44_100,
 				channels: 2,
 				bits_per_sample: Some(16),
+				float: false,
 			},
 			duration: Some(Duration::from_secs(172)),
 			total_frames: Some(7_585_200),
@@ -3447,31 +3440,27 @@ pub(crate) mod tests {
 	}
 
 	#[test]
-	fn shift_f_plays_the_shown_playlist_from_where_it_was_left() {
+	fn a_left_playlist_carries_on_from_its_track() {
 		let mut s = playing_a_at_42s(2);
 		s.play_playlist(1, 0);
-		s.session.active = 0;
-		s.play_shown_playlist();
+		s.play_playlist_from_last_played(0);
 		assert_eq!(s.playing_playlist, Some(0));
 		assert_eq!(s.starting_row, Some(2), "carries on at A's third track");
 	}
 
 	#[test]
-	fn shift_f_plays_a_never_played_playlist_from_the_top() {
+	fn a_never_played_playlist_starts_from_the_top() {
 		let mut s = playing_a_at_42s(2);
-		s.session.active = 1;
-		s.play_shown_playlist();
+		s.play_playlist_from_last_played(1);
 		assert_eq!(s.playing_playlist, Some(1));
 		assert_eq!(s.starting_row, Some(0));
 	}
 
 	#[test]
-	fn shift_f_leaves_the_playing_playlist_alone() {
+	fn the_playing_playlist_is_not_restarted() {
 		let mut s = playing_a_at_42s(2);
 		s.apply_event(Event::Paused(true));
-		s.session.active = 0;
-		s.play_shown_playlist();
-		assert_eq!(s.transport, Transport::Paused, "still paused");
+		s.play_playlist_from_last_played(0);
 		assert_eq!(s.starting_row, None, "nothing restarted");
 		assert_eq!(s.session.playlists[0].last_played, None);
 	}

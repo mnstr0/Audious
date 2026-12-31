@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=audious
+Name=Audious
 GenericName=Music Player
 Comment=Bit-perfect local music player
 Exec=audious-gui %F

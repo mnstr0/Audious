@@ -440,7 +440,7 @@ impl ReservationOwner {
 
 	#[zbus(property)]
 	fn application_name(&self) -> String {
-		"audious".to_string()
+		"Audious".to_string()
 	}
 
 	#[zbus(property)]

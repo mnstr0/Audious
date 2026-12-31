@@ -54,6 +54,11 @@ pub struct Settings {
 	/// Settings sidebar) open and reachable with the keyboard. Modelled on Zed's "Accessible
 	/// Mode". Off by default.
 	pub accessible_mode: bool,
+	/// Stop decorative movement in the interface: fades, pulsing icons and sliding text. The
+	/// visualizers keep moving. Off by default.
+	pub reduce_motion: bool,
+	/// Have a running screen reader say each new track's title and artist. Off by default.
+	pub announce_tracks: bool,
 	pub repeat: Repeat,
 	/// How many recently played tracks the history keeps.
 	pub history_limit: usize,
@@ -159,6 +164,11 @@ pub struct Settings {
 	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
 	/// play/pause icon on the playing track). On by default.
 	pub show_position_column: bool,
+	/// Fill the playing track's row in the playlist as it plays, like a seek bar behind its
+	/// text. Off for new installs, but on for settings saved before this option existed, when
+	/// the row always filled.
+	#[serde(default = "row_progress_in_older_files")]
+	pub show_row_progress: bool,
 	/// Show the tab bar above the playlist, with a tab for each playlist. On by default.
 	pub show_playlist_tabs: bool,
 	/// Darken the whole window a little while music is paused or stopped. Off by default.
@@ -277,6 +287,9 @@ pub struct BitPerfectRestore {
 	#[serde(alias = "soft_clipping")]
 	pub limiter: bool,
 	pub crossfade: bool,
+	/// Bit-perfect mode leaves skip silence alone, so this is only ever true in settings saved by
+	/// a version that did switch it off.
+	pub skip_silence: bool,
 }
 
 /// Read a saved visualizer name, falling back to the default visualizer if this version
@@ -410,6 +423,8 @@ pub enum VisualizerPreset {
 	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
+	/// New Earth was another version of it, so settings saved under that name load as this.
+	#[serde(alias = "new-earth")]
 	Earth,
 	/// Earth in colors from the theme: its band color for space, its accent color for the
 	/// land, and a mix of the two for the sea.
@@ -417,15 +432,11 @@ pub enum VisualizerPreset {
 	/// Earth colored from the playing track's album art, like Dynamic Lines. Tracks without
 	/// art use the Theme Earth colors.
 	DynamicEarth,
-	/// The Earth under great storms, in short directed shots with glare and sun rays. Closer to the
-	/// PS3's Earth visualizer than Earth is, drawn from scratch, and it ignores the music as well.
-	/// Only in its own colors.
-	NewEarth,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 26] = [
+	pub const ALL: [VisualizerPreset; 25] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -451,7 +462,6 @@ impl VisualizerPreset {
 		VisualizerPreset::Earth,
 		VisualizerPreset::ThemeEarth,
 		VisualizerPreset::DynamicEarth,
-		VisualizerPreset::NewEarth,
 	];
 
 	/// True for the presets colored from the playing track's album art.
@@ -497,7 +507,6 @@ impl VisualizerPreset {
 			VisualizerPreset::Earth => "Earth",
 			VisualizerPreset::ThemeEarth => "Theme Earth",
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
-			VisualizerPreset::NewEarth => "New Earth",
 		}
 	}
 
@@ -530,7 +539,6 @@ impl VisualizerPreset {
 			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
-			VisualizerPreset::NewEarth => "Storms, sunrises and glare, filmed from orbit.",
 		}
 	}
 }
@@ -747,6 +755,11 @@ pub struct Resume {
 	pub position_ms: u64,
 }
 
+/// [`Settings::show_row_progress`] for a settings file that doesn't mention it.
+fn row_progress_in_older_files() -> bool {
+	true
+}
+
 impl Default for Settings {
 	fn default() -> Self {
 		Self {
@@ -768,6 +781,8 @@ impl Default for Settings {
 			shuffle: false,
 			true_shuffle: false,
 			accessible_mode: false,
+			reduce_motion: false,
+			announce_tracks: false,
 			repeat: Repeat::Off,
 			history_limit: crate::history::DEFAULT_HISTORY_LIMIT,
 			replay_gain: ReplayGain::Off,
@@ -814,6 +829,7 @@ impl Default for Settings {
 			show_seek_bar: true,
 			seek_bar_at_top: false,
 			show_position_column: true,
+			show_row_progress: false,
 			show_playlist_tabs: true,
 			dim_when_paused: false,
 			dim_intensity: DIM_MEDIUM,
@@ -1016,6 +1032,7 @@ impl Settings {
 	}
 
 	/// Turn on bit-perfect mode: remember which effects are on, then switch them all off.
+	/// Skip silence stays as it is (see [`Settings::has_sample_changing_effects`]).
 	/// Does nothing if the mode is already on, so the remembered effects aren't lost.
 	pub fn enter_bit_perfect(&mut self) {
 		if self.bit_perfect_mode() {
@@ -1029,6 +1046,7 @@ impl Settings {
 			background_music: self.background_music,
 			limiter: self.limiter,
 			crossfade: self.crossfade,
+			skip_silence: false,
 		});
 		self.replay_gain = ReplayGain::Off;
 		self.equalizer = false;
@@ -1054,6 +1072,8 @@ impl Settings {
 		self.background_music = restore.background_music;
 		self.limiter = restore.limiter;
 		self.crossfade = restore.crossfade;
+		// Only set if an older version switched skip silence off (see `BitPerfectRestore`).
+		self.skip_silence |= restore.skip_silence;
 	}
 
 	pub fn save(&self, path: &Path) -> Result<()> {
@@ -1160,6 +1180,15 @@ mod tests {
 	}
 
 	#[test]
+	fn row_progress_is_off_for_new_installs_but_stays_on_in_older_files() {
+		assert!(!Settings::default().show_row_progress);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(older.show_row_progress);
+		let hidden: Settings = serde_json::from_str(r#"{"show_row_progress": false}"#).unwrap();
+		assert!(!hidden.show_row_progress);
+	}
+
+	#[test]
 	fn playlist_tabs_show_by_default_and_in_older_files() {
 		assert!(Settings::default().show_playlist_tabs);
 		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
@@ -1208,6 +1237,24 @@ mod tests {
 		assert!(!older.accessible_mode);
 		let on: Settings = serde_json::from_str(r#"{"accessible_mode": true}"#).unwrap();
 		assert!(on.accessible_mode);
+	}
+
+	#[test]
+	fn reduce_motion_is_off_by_default_and_in_older_files() {
+		assert!(!Settings::default().reduce_motion);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(!older.reduce_motion);
+		let on: Settings = serde_json::from_str(r#"{"reduce_motion": true}"#).unwrap();
+		assert!(on.reduce_motion);
+	}
+
+	#[test]
+	fn announcing_tracks_is_off_by_default_and_in_older_files() {
+		assert!(!Settings::default().announce_tracks);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(!older.announce_tracks);
+		let on: Settings = serde_json::from_str(r#"{"announce_tracks": true}"#).unwrap();
+		assert!(on.announce_tracks);
 	}
 
 	#[test]
@@ -1773,7 +1820,6 @@ mod tests {
 			(VisualizerPreset::Earth, r#""earth""#),
 			(VisualizerPreset::ThemeEarth, r#""theme-earth""#),
 			(VisualizerPreset::DynamicEarth, r#""dynamic-earth""#),
-			(VisualizerPreset::NewEarth, r#""new-earth""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
@@ -1782,6 +1828,12 @@ mod tests {
 			assert_eq!(loaded, preset);
 			assert!(VisualizerPreset::ALL.contains(&preset));
 		}
+	}
+
+	#[test]
+	fn the_old_new_earth_name_loads_as_earth() {
+		let loaded: VisualizerPreset = serde_json::from_str(r#""new-earth""#).unwrap();
+		assert_eq!(loaded, VisualizerPreset::Earth);
 	}
 
 	#[test]
@@ -1888,17 +1940,27 @@ mod tests {
 	}
 
 	#[test]
-	fn bit_perfect_mode_turns_every_effect_off() {
+	fn bit_perfect_mode_turns_every_effect_off_but_skip_silence() {
 		let mut s = settings_with_effects();
 		assert!(s.has_sample_changing_effects());
 		s.enter_bit_perfect();
 		assert!(s.bit_perfect_mode());
 		assert!(!s.has_sample_changing_effects());
 		assert_eq!(s.replay_gain, ReplayGain::Off);
-		// The effects' details and skip silence are left alone.
+		assert!(s.skip_silence, "skip silence stays on");
+		// The effects' details are left alone.
 		assert_eq!(s.equalizer_gains_db, vec![3.0, 1.0]);
 		assert_eq!(s.crossfade_seconds, 9);
+	}
+
+	/// Settings saved in bit-perfect mode by a version that switched skip silence off.
+	#[test]
+	fn leaving_an_older_bit_perfect_mode_brings_skip_silence_back() {
+		let text = r#"{"bit_perfect_restore": {"skip_silence": true, "equalizer": true}}"#;
+		let mut s: Settings = serde_json::from_str(text).expect("settings");
+		s.leave_bit_perfect();
 		assert!(s.skip_silence);
+		assert!(s.equalizer);
 	}
 
 	#[test]

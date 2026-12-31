@@ -2,7 +2,7 @@
 //! so you can see where arrow keys and Enter will go. It fades away after a moment.
 
 use crate::ui::ActiveTheme;
-use gpui::{Animation, AnimationExt, App, IntoElement, Styled, div, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, IntoElement, Styled, div, px};
 use std::time::Duration;
 
 /// Height of the line, in pixels.
@@ -19,20 +19,26 @@ const FOCUS_LINE_FADE: Duration = Duration::from_millis(500);
 /// while the panel is unfocused, so each time the panel gains focus the fade starts over.
 /// GPUI also tells animations apart by their id, so passing a new `flash` number (the panel
 /// counts up on Tab) starts the fade over while the panel keeps its focus.
-pub fn focus_line(flash: usize, cx: &App) -> impl IntoElement {
-	let total = FOCUS_LINE_HOLD + FOCUS_LINE_FADE;
-	div()
+///
+/// With "Reduce motion" on, the line stays for as long as the panel has focus: GPUI then skips
+/// to the end of each animation, where the line would be invisible.
+pub fn focus_line(flash: usize, cx: &App) -> AnyElement {
+	let line = div()
 		.absolute()
 		.top_0()
 		.left_0()
 		.right_0()
 		.h(px(FOCUS_LINE_HEIGHT))
-		.bg(cx.theme().primary)
-		.with_animation(
-			("focus-line", flash),
-			Animation::new(total),
-			|line, progress| line.opacity(focus_line_opacity(progress)),
-		)
+		.bg(cx.theme().primary);
+	if cx.reduce_motion() {
+		return line.into_any_element();
+	}
+	line.with_animation(
+		("focus-line", flash),
+		Animation::new(FOCUS_LINE_HOLD + FOCUS_LINE_FADE),
+		|line, progress| line.opacity(focus_line_opacity(progress)),
+	)
+	.into_any_element()
 }
 
 /// The line's opacity at `progress` (0.0 = just focused, 1.0 = animation over): fully visible

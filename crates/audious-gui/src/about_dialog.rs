@@ -19,8 +19,8 @@ use crate::ui::overlay::{FocusNext, FocusPrevious};
 use crate::ui::reveal::reveal_when_focused;
 use crate::ui::{ActiveTheme, Corners, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
 use gpui::{
-	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	ScrollHandle, Stateful, Styled, Window, div, point, px,
+	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+	ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 /// Width of the popup, in pixels at normal size (it grows with Magnification).
@@ -54,7 +54,9 @@ const ZED_URL: &str = "https://github.com/zed-industries/zed";
 const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
-	panels that dock, a command palette (F1) and quick search.";
+	panels that dock, a command palette (F1) and quick search. The Accessible mode setting is \
+	modelled on Zed's. Screen readers are supported through AccessKit \
+	(https://github.com/AccessKit/accesskit), the library GPUI uses for that.";
 
 const INSPIRED_HEADING: &str = "Inspired by";
 
@@ -177,7 +179,7 @@ const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizer
 /// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
 const PS3_TEXT: &str = "The Lines, Ribbons, Valleys and Earth visualizers (with their Theme and \
-	Dynamic versions), New Lines, Canyons and New Earth are inspired by the music visualizers and the menu's background wave on \
+	Dynamic versions), New Lines and Canyons are inspired by the music visualizers and the menu's background wave on \
 	the PlayStation 3: silk woven from glowing threads over a sky that follows the time of day, a \
 	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
@@ -298,7 +300,8 @@ const LICENCES_TITLE: &str = "Licences";
 const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
-	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS and Windows programs (Copyright 2001-2023 Xiph.Org and \
+	Industries, Inc., Apache-2.0), AccessKit (MIT or Apache-2.0, \
+	with parts from Chromium, Copyright 2015 The Chromium Authors, BSD-3-Clause), Lucide icons (ISC), libopus in the macOS and Windows programs (Copyright 2001-2023 Xiph.Org and \
 	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher, option-ext and dwrote \
 	(MPL-2.0; their source, with Audious's changes to three Symphonia crates, one of them a fix \
 	from Sonora, is linked in the licence texts). Full notices:";
@@ -336,6 +339,14 @@ const NOTICES: &[Notice] = &[
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",
 		licence: include_str!("../assets/licences/LICENSE-gpui"),
+	},
+	Notice {
+		name: "AccessKit (parts from Chromium)",
+		credit: "Copyright 2015 The Chromium Authors. AccessKit passes what is on screen on to \
+			screen readers. It is by the AccessKit contributors, under the MIT licence or \
+			Apache-2.0, and significant parts of it are derived from Chromium, under the licence \
+			below. https://github.com/AccessKit/accesskit",
+		licence: include_str!("../assets/licences/LICENSE-accesskit-chromium"),
 	},
 	Notice {
 		name: "Lucide icons",
@@ -639,6 +650,8 @@ fn themes_section(
 				.child({
 					let name = div()
 						.id(family.name)
+						.role(Role::Link)
+						.aria_label(family.name)
 						.font_weight(FontWeight::MEDIUM)
 						.text_color(theme.primary)
 						.underline()
@@ -685,6 +698,8 @@ fn show_licences_link(
 ) -> impl IntoElement + use<> {
 	let element = div()
 		.id(id)
+		.role(Role::Button)
+		.aria_label(SHOW_LICENCES_LABEL)
 		.text_sm()
 		.text_color(cx.theme().primary)
 		.underline()
@@ -719,6 +734,8 @@ fn licence_texts(scroll: &ScrollHandle, focus: &FocusHandle, cx: &App) -> impl I
 	let (up, down) = (scroll.clone(), scroll.clone());
 	let mut texts = v_flex()
 		.id("theme-licence-texts")
+		.role(Role::Document)
+		.aria_label("Licence texts")
 		.track_focus(focus)
 		.on_action(move |_: &FocusPrevious, window, _| {
 			scroll_text(&up, -LICENCE_SCROLL_STEP, window)
@@ -814,6 +831,8 @@ fn link(
 ) -> impl IntoElement + use<> {
 	let element = div()
 		.id(id)
+		.role(Role::Link)
+		.aria_label(url)
 		.text_sm()
 		.text_color(cx.theme().primary)
 		.underline()
@@ -1037,7 +1056,6 @@ mod tests {
 			"Valleys",
 			"Canyons",
 			"Earth",
-			"New Earth",
 		] {
 			assert!(
 				PS3_TEXT.contains(visualizer),
@@ -1194,7 +1212,13 @@ mod tests {
 			);
 		}
 		let names: Vec<&str> = NOTICES.iter().map(|n| n.name).collect();
-		for name in ["audacious-plugins", "GPUI", "Lucide", "Symphonia"] {
+		for name in [
+			"audacious-plugins",
+			"GPUI",
+			"AccessKit",
+			"Lucide",
+			"Symphonia",
+		] {
 			assert!(
 				names.iter().any(|n| n.contains(name)),
 				"{name} is not credited"
@@ -1226,6 +1250,7 @@ mod tests {
 		for name in [
 			"Background Music",
 			"GPUI",
+			"AccessKit",
 			"Lucide",
 			"libopus",
 			"Symphonia",

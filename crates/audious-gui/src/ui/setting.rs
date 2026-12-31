@@ -21,12 +21,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	AbsoluteLength, Anchor, AnyElement, App, Div, ElementId, Entity, FocusHandle, FontWeight,
-	InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString,
-	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
-	rems,
+	AbsoluteLength, AccessibleAction, Anchor, AnyElement, App, Div, ElementId, Entity, FocusHandle,
+	FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, Role, ScrollHandle,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, actions, div,
+	prelude::FluentBuilder, px, rems,
 };
 
+use super::a11y::{OnSpokenPress, description, name_with_value, open_state, toggled};
 use super::button::Button;
 use super::keys::bind;
 use super::menu::PopupMenuItem;
@@ -51,7 +52,8 @@ const VERTICAL_FIELD_CONTEXT: &str = "AudiousVerticalField";
 /// A frame that can take keyboard focus, for popups with their own layout (the equalizer).
 /// Put the control inside it and add `on_action` handlers for [`Activate`], [`Increase`] and
 /// [`Decrease`]. `handle` must be a tab stop (`cx.focus_handle().tab_stop(true)`). It is
-/// highlighted while focused. `vertical` picks the upright-slider keys.
+/// highlighted while focused. `vertical` picks the upright-slider keys. Give the frame a `role`
+/// and an `aria_label`, as a screen reader hears the frame and not the control inside it.
 pub fn focus_frame(
 	id: impl Into<ElementId>,
 	handle: &FocusHandle,
@@ -64,10 +66,18 @@ pub fn focus_frame(
 	} else {
 		FIELD_CONTEXT
 	};
+	let reader = handle.clone();
 	div()
 		.id(id)
 		.key_context(context)
 		.track_focus(handle)
+		// A screen reader pressing the frame does what Space does on it.
+		.when(!vertical, |frame| {
+			frame.on_spoken_press(move |window, cx| {
+				window.focus(&reader, cx);
+				window.dispatch_action(Box::new(Activate), cx);
+			})
+		})
 		.corners_md(cx.theme())
 		.when(handle.is_focused(window), |frame| {
 			frame.bg(cx.theme().list_hover)
@@ -132,6 +142,8 @@ type RenderFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type ActivateHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// What a row does when Right (`true`) or Left (`false`) is pressed on it.
 type StepHandler = Rc<dyn Fn(bool, &mut App)>;
+/// Puts a custom field's current value into words, for screen readers.
+type SpokenValue = Rc<dyn Fn(&App) -> SharedString>;
 /// A drop-down's choices as `(id, label)`.
 type Options = Rc<Vec<(SharedString, SharedString)>>;
 
@@ -251,6 +263,8 @@ pub struct SettingItem {
 	disabled: bool,
 	/// For custom fields: what Left and Right do while the row has keyboard focus.
 	step: Option<StepHandler>,
+	/// For custom fields: the current value in words (see [`SettingItem::spoken_value`]).
+	spoken_value: Option<SpokenValue>,
 	/// Whether the row takes keyboard focus as it is drawn (see [`SettingItem::take_focus`]).
 	take_focus: bool,
 }
@@ -266,6 +280,7 @@ impl SettingItem {
 			description: None,
 			disabled: false,
 			step: None,
+			spoken_value: None,
 			take_focus: false,
 		}
 	}
@@ -288,6 +303,7 @@ impl SettingItem {
 			description: None,
 			disabled: false,
 			step: None,
+			spoken_value: None,
 			take_focus: false,
 		}
 	}
@@ -296,6 +312,12 @@ impl SettingItem {
 	/// while the row has keyboard focus (e.g. to move a slider).
 	pub fn on_step(mut self, handler: impl Fn(bool, &mut App) + 'static) -> Self {
 		self.step = Some(Rc::new(handler));
+		self
+	}
+
+	/// For a row with [`Self::on_step`]: the current value in words, for screen readers.
+	pub fn spoken_value(mut self, value: impl Fn(&App) -> SharedString + 'static) -> Self {
+		self.spoken_value = Some(Rc::new(value));
 		self
 	}
 
@@ -586,6 +608,9 @@ impl RenderOnce for Settings {
 			.flex_shrink_0()
 			.pr_2()
 			.gap_0p5()
+			.id("settings-pages")
+			.role(Role::TabList)
+			.aria_label("Settings pages")
 			.border_r_1()
 			.border_color(theme.border)
 			.children(rows.into_iter().map(|row| match row {
@@ -597,6 +622,9 @@ impl RenderOnce for Settings {
 					let flag = focus_first_row.clone();
 					div()
 						.id(("settings-page-tab", index))
+						.role(Role::Tab)
+						.aria_label(self.pages[index].title.clone())
+						.aria_selected(index == selected)
 						.key_context(FIELD_CONTEXT)
 						.track_focus(&focus)
 						.on_action(move |_: &Activate, window, cx| {
@@ -641,6 +669,12 @@ impl RenderOnce for Settings {
 					};
 					h_flex()
 						.id(("settings-section", first))
+						.role(Role::Button)
+						.aria_label(title.clone())
+						.aria_expanded(section_open)
+						.when_some(open_state(section_open), |heading, text| {
+							heading.aria_description(text)
+						})
 						.gap_1()
 						.px_2()
 						.py_1()
@@ -924,6 +958,7 @@ fn render_item(
 	// and the field on the right was pushed out of view.
 	let row = v_flex()
 		.id(("setting-row", key))
+		.map(|row| speak_row(row, &item, on_activate.clone(), on_step.clone(), cx))
 		.when(!first, |r| r.border_t_1().border_color(theme.border))
 		.when(item.disabled, |r| r.opacity(0.5))
 		.when(focused, |r| r.bg(theme.list_hover))
@@ -963,7 +998,7 @@ fn render_item(
 							.min_w_0()
 							.when(wraps, |d| d.min_w(rems_from_px(ROW_TEXT_MIN_WIDTH)))
 							.gap_0p5()
-							.child(div().text_sm().child(title))
+							.child(div().text_sm().child(title.clone()))
 							.when_some(item.description, |d, text| {
 								d.child(
 									div()
@@ -976,10 +1011,10 @@ fn render_item(
 					// On its own line the field may still be too wide; this lets it shrink.
 					.child(v_flex().max_w_full().child(render_field(
 						field,
+						title,
 						key,
 						item.disabled,
 						open_request,
-						theme,
 						window,
 						cx,
 					))),
@@ -987,6 +1022,68 @@ fn render_item(
 			.into_any_element()
 		}
 	}
+}
+
+/// Tells screen readers what a row is: its title and description, the kind of control on it and
+/// the control's value. They can also press it (`on_activate`) or step its value (`on_step`).
+fn speak_row(
+	row: Stateful<Div>,
+	item: &SettingItem,
+	on_activate: Option<ActivateHandler>,
+	on_step: Option<StepHandler>,
+	cx: &App,
+) -> Stateful<Div> {
+	// Content that fills the row speaks for itself.
+	let ItemKind::Row { title, field } = &item.kind else {
+		return row;
+	};
+	let row = row.aria_label(title.clone());
+	let row = match field {
+		SettingField::Switch { get, .. } => row.role(Role::Switch).aria_toggled(toggled(get(cx))),
+		SettingField::Dropdown { options, get, .. } => {
+			let value = chosen_label(options, &get(cx));
+			row.role(Role::ComboBox)
+				.aria_label(name_with_value(title, &value))
+				.aria_value(value)
+		}
+		SettingField::Number { options, get, .. } => row
+			.role(Role::SpinButton)
+			.aria_numeric_value(get(cx))
+			.aria_min_numeric_value(options.min)
+			.aria_max_numeric_value(options.max)
+			.aria_numeric_value_step(options.step),
+		SettingField::Custom(_) => match &item.spoken_value {
+			Some(value) => {
+				let value = value(cx);
+				row.role(Role::SpinButton)
+					.aria_label(name_with_value(title, &value))
+					.aria_value(value)
+			}
+			None => row.role(Role::Group),
+		},
+	};
+	row.when_some(
+		description(item.description.clone(), item.disabled),
+		|row, text| row.aria_description(text),
+	)
+	.when_some(on_activate, |row, press| {
+		row.on_spoken_press(move |window, cx| press(window, cx))
+	})
+	.when_some(on_step, |row, step| {
+		let decrease = step.clone();
+		row.on_a11y_action(AccessibleAction::Increment, move |_, _, cx| step(true, cx))
+			.on_a11y_action(AccessibleAction::Decrement, move |_, _, cx| {
+				decrease(false, cx)
+			})
+	})
+}
+
+/// What a drop-down shows for the choice `current`.
+fn chosen_label(options: &[(SharedString, SharedString)], current: &SharedString) -> SharedString {
+	options
+		.iter()
+		.find(|(id, _)| id == current)
+		.map_or_else(|| "Choose…".into(), |(_, label)| label.clone())
 }
 
 /// What the keyboard does on a row that has focus: Space/Enter (`Activate`) and Left/Right
@@ -1028,10 +1125,10 @@ fn keyboard_handlers(
 /// The control for a field, showing the app's current value.
 fn render_field(
 	field: SettingField,
+	title: SharedString,
 	key: usize,
 	disabled: bool,
 	open_request: Rc<Cell<bool>>,
-	theme: &Theme,
 	window: &mut Window,
 	cx: &mut App,
 ) -> AnyElement {
@@ -1048,12 +1145,10 @@ fn render_field(
 			scrollable,
 		} => {
 			let current = get(cx);
-			let label = options
-				.iter()
-				.find(|(id, _)| *id == current)
-				.map_or_else(|| SharedString::from("Choose…"), |(_, label)| label.clone());
 			let button = Button::new(("setting-dropdown", key))
-				.label(label)
+				.label(chosen_label(&options, &current))
+				.spoken_name(title)
+				.spoken_by_parent()
 				.trailing_icon(IconName::ChevronDown)
 				.outline()
 				.small();
@@ -1091,7 +1186,7 @@ fn render_field(
 						.min_w(rems_from_px(48.))
 						.text_center()
 						.text_sm()
-						.font_family(theme.mono_font_family.clone())
+						.font_family(cx.theme().mono_font_family.clone())
 						.child(format_number(value)),
 				)
 				.child(number_button(
@@ -1113,7 +1208,11 @@ fn number_button(
 	disabled: bool,
 	on_click: impl Fn(&mut App) + 'static,
 ) -> Button {
-	let button = Button::new(id).label(label).outline().xsmall();
+	let button = Button::new(id)
+		.label(label)
+		.spoken_by_parent()
+		.outline()
+		.xsmall();
 	if disabled {
 		button
 	} else {
@@ -1217,6 +1316,13 @@ mod tests {
 	fn page_steps_need_pages() {
 		assert_eq!(step_page(0, 0, true), None);
 		assert_eq!(step_page(0, 1, true), Some(0));
+	}
+
+	#[test]
+	fn a_dropdown_shows_the_chosen_label() {
+		let options = [("a".into(), "Album".into()), ("t".into(), "Track".into())];
+		assert_eq!(chosen_label(&options, &"t".into()), "Track");
+		assert_eq!(chosen_label(&options, &"gone".into()), "Choose…");
 	}
 
 	#[test]

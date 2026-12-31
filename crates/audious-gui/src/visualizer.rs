@@ -65,9 +65,6 @@
 //! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
 //! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colors.
-//! - **New Earth**: the planet under great storms, in short directed shots with a sun of their own,
-//!   with glare, sun rays and air colored by how it scatters light (see [`crate::new_earth`]).
-//!   Closer to the PS3's Earth than Earth is, and it ignores the music as well.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -89,15 +86,13 @@ use crate::canyons::{self, CanyonsScene};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
-use crate::earth_maps::{Ground, Maps};
+use crate::earth_maps::Maps;
 use crate::earth_sky::unix_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
-use crate::new_earth::{NewEarthScene, NewEarthSheets, paint_new_earth};
-use crate::new_earth_weather::Weather;
 use crate::new_lines::{Glitter, Sky, paint_new_lines};
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
@@ -113,9 +108,8 @@ use crate::valleys::{
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
 /// The length of one frame while another window has the focus: 30 frames per second.
 const FRAME_30: Duration = Duration::from_nanos(33_333_333);
-/// The timer fires this much early. A frame can only appear on a monitor refresh, so a timer that
-/// fires just after a refresh would push the frame to the one after it and the rate would sag.
-/// Firing early lets the frame land on the refresh closest to 16.7 ms.
+/// A frame may come this much early. It can only appear on a monitor refresh, and those don't come
+/// exactly on time, so without this one a hair early would be passed over and the rate would sag.
 const FRAME_EARLY: Duration = Duration::from_millis(4);
 
 /// How long a frame should last, or `None` to follow the monitor. `slow_down` is true when the
@@ -129,6 +123,12 @@ fn frame_length(limit_60: bool, slow_down: bool) -> Option<Duration> {
 	} else {
 		None
 	}
+}
+
+/// Whether it is time for the next frame at a monitor refresh that comes `since` the last one was
+/// started, where frames should last `length`.
+fn frame_is_due(since: Duration, length: Duration) -> bool {
+	since + FRAME_EARLY >= length
 }
 
 /// The Blur Scope colors: the waveform in the color picked in Settings, on the black the
@@ -354,20 +354,16 @@ pub struct VisualizerPanel {
 	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
 	/// [`earth_hidden`]).
 	earth_opened: Option<Instant>,
-	/// For New Earth: its film, when it was last moved on, and its sheets, like Earth's.
-	new_earth: Option<NewEarthScene>,
-	last_new_earth: Option<Instant>,
-	new_earth_sheets: Rc<RefCell<NewEarthSheets>>,
-	/// For New Earth: the clouds of this visit, or `None` until they are ready (see
-	/// [`Self::arrive_at_new_earth`]).
-	new_earth_weather: Option<Arc<Weather>>,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
 	last_frame: Instant,
-	/// The pending timer that draws the next frame while the speed is limited. Replacing it
-	/// cancels the old one, so only one is ever waiting.
-	next_frame: Option<Task<()>>,
+	/// Whether the next frame is already being waited for while the speed is limited (see
+	/// [`VisualizerPanel::wait_for_frame`]).
+	awaiting_frame: bool,
+	/// For Blur Scope: the pending timer that draws its next tick (a `Task` is a background job
+	/// that stops if it is dropped).
+	next_tick: Option<Task<()>>,
 }
 
 impl VisualizerPanel {
@@ -413,36 +409,52 @@ impl VisualizerPanel {
 			earth_maps: Vec::new(),
 			earth_maps_asked: false,
 			earth_opened: None,
-			new_earth: None,
-			last_new_earth: None,
-			new_earth_sheets: Rc::default(),
-			new_earth_weather: None,
 			last_preset: None,
 			last_frame: Instant::now(),
-			next_frame: None,
+			awaiting_frame: false,
+			next_tick: None,
 		}
 	}
 
 	/// Ask for another frame. Normally that is the monitor's next refresh; with the 60 FPS
-	/// limit on, or in the background (unless turned off in Settings), a timer waits out the
-	/// rest of the frame first (a `Task` is a background job that stops if it is dropped). A
-	/// full-screen window keeps its speed without the focus: it may be playing on a second
-	/// monitor. GPUI redraws the window when it gains or loses the focus, so the speed changes
-	/// at once.
+	/// limit on, or in the background (unless turned off in Settings), it is the first refresh by
+	/// which the frame has lasted long enough. A full-screen window keeps its speed without the
+	/// focus: it may be playing on a second monitor. GPUI redraws the window when it gains or loses
+	/// the focus, so the speed changes at once.
 	fn request_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		// Blur Scope isn't showing any more.
+		self.next_tick = None;
 		let settings = &self.state.read(cx).settings;
 		let background = !window.is_window_active() && !window.is_fullscreen();
 		let slow_down = background && settings.visualizer_slow_unfocused;
-		let Some(length) = frame_length(settings.visualizer_60fps, slow_down) else {
-			self.next_frame = None;
-			window.request_animation_frame();
-			return;
-		};
-		let wait = (length - FRAME_EARLY).saturating_sub(self.last_frame.elapsed());
-		self.next_frame = Some(cx.spawn(async move |this, cx| {
-			cx.background_executor().timer(wait).await;
-			this.update(cx, |_, cx| cx.notify()).ok();
-		}));
+		match frame_length(settings.visualizer_60fps, slow_down) {
+			None => window.request_animation_frame(),
+			// The window may be drawn for other reasons meanwhile; one wait is enough.
+			Some(length) if !self.awaiting_frame => {
+				self.awaiting_frame = true;
+				Self::wait_for_frame(length, window, cx);
+			}
+			Some(_) => {}
+		}
+	}
+
+	/// Look at each of the monitor's refreshes whether the next frame is due, and draw it then. (A
+	/// timer would go off somewhere between two refreshes, and a frame that takes a while to draw
+	/// would then often miss the next one, which looks like stuttering.)
+	fn wait_for_frame(length: Duration, window: &Window, cx: &Context<Self>) {
+		// Weak: waiting for a frame doesn't keep a closed visualizer alive.
+		let this = cx.entity().downgrade();
+		window.on_next_frame(move |window, cx| {
+			this.update(cx, |this, cx| {
+				if frame_is_due(this.last_frame.elapsed(), length) {
+					this.awaiting_frame = false;
+					cx.notify();
+				} else {
+					Self::wait_for_frame(length, window, cx);
+				}
+			})
+			.ok(); // this only fails once the visualizer is gone
+		});
 	}
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
@@ -583,10 +595,10 @@ impl VisualizerPanel {
 			}
 			wave.into()
 		};
-		self.next_frame = None;
+		self.next_tick = None;
 		if self.blur_scope.advance(now, transport, take_wave) {
 			let wait = self.blur_scope.until_next_tick(now);
-			self.next_frame = Some(cx.spawn(async move |this, cx| {
+			self.next_tick = Some(cx.spawn(async move |this, cx| {
 				cx.background_executor().timer(wait).await;
 				this.update(cx, |_, cx| cx.notify()).ok();
 			}));
@@ -1035,80 +1047,6 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For New Earth: start another film (see [`NewEarthScene::after`]), and have its clouds worked
-	/// out on a background thread, as that takes a noticeable moment.
-	fn arrive_at_new_earth(&mut self, cx: &mut Context<Self>) {
-		// Only the seed's last digits are wanted: they change the fastest.
-		let scene = NewEarthScene::after(self.new_earth, seed() as u32);
-		self.new_earth = Some(scene);
-		self.last_new_earth = None;
-		self.earth_opened = None;
-		self.new_earth_weather = None;
-		let weather = cx.background_executor().spawn(async move {
-			// The ground's maps are made ready here too, or the first frame would wait for them.
-			Ground::shared();
-			Weather::new(scene.weather())
-		});
-		cx.spawn(async move |this, cx| {
-			let weather = weather.await;
-			// This only fails if the window has closed meanwhile.
-			this.update(cx, |this, cx| {
-				// Unless another visit has begun since.
-				if this.new_earth.map(NewEarthScene::weather) == Some(scene.weather()) {
-					this.new_earth_weather = Some(Arc::new(weather));
-					cx.notify();
-				}
-			})
-			.ok();
-		})
-		.detach();
-	}
-
-	/// For New Earth: move the film on, as [`Self::update_earth`] does for Earth.
-	fn update_new_earth(&mut self, cx: &Context<Self>) -> bool {
-		let now = Instant::now();
-		let elapsed = self
-			.last_new_earth
-			.map_or(Duration::ZERO, |last| now - last);
-		let transport = self.state.read(cx).transport;
-		let moving = self
-			.new_earth
-			.as_mut()
-			.is_some_and(|earth| earth.advance(elapsed, transport));
-		self.last_new_earth = moving.then_some(now);
-		moving
-	}
-
-	fn render_new_earth(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		// Another pointer to the same clouds, not a copy of them.
-		let weather = self.new_earth_weather.clone();
-		self.earth_opened = weather
-			.as_ref()
-			.map(|_| self.earth_opened.unwrap_or_else(Instant::now));
-		let hidden = earth_hidden(self.earth_opened.map(|opened| opened.elapsed()));
-		// Even while paused, the fade has to run to its end.
-		let fading = weather.is_some() && hidden > 0.0;
-		// The film waits for its clouds, so that none of it is missed.
-		if weather.is_some() && self.update_new_earth(cx) || fading {
-			self.request_next_frame(window, cx);
-		}
-		let scene = self.new_earth.unwrap_or_default();
-		let sheets = Rc::clone(&self.new_earth_sheets);
-		canvas(
-			|_, _, _| {},
-			move |bounds, _, window, _| {
-				if let Some(weather) = &weather {
-					paint_new_earth(bounds, scene, weather, &mut sheets.borrow_mut(), window);
-				}
-				if hidden > 0.0 {
-					window.paint_quad(fill(bounds, black().opacity(hidden)));
-				}
-			},
-		)
-		.size_full()
-		.into_any_element()
-	}
-
 	fn render_canyons(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
 		if self.update_canyons(cx) {
 			self.request_next_frame(window, cx);
@@ -1176,9 +1114,6 @@ impl Render for VisualizerPanel {
 		let preset = self.state.read(cx).settings.visualizer_preset;
 		if arrives_at_earth(self.last_preset, preset) {
 			self.arrive_at_earth();
-		}
-		if preset == VisualizerPreset::NewEarth && self.last_preset != Some(preset) {
-			self.arrive_at_new_earth(cx);
 		}
 		if self.last_preset.is_some_and(is_spectrogram) && !is_spectrogram(preset) {
 			self.spectrogram.borrow_mut().clear(window, cx);
@@ -1278,10 +1213,6 @@ impl Render for VisualizerPanel {
 				self.shown = None;
 				self.render_earth(EarthColors::Natural, window, cx)
 			}
-			VisualizerPreset::NewEarth => {
-				self.shown = None;
-				self.render_new_earth(window, cx)
-			}
 			VisualizerPreset::ThemeEarth => {
 				self.shown = None;
 				let colors = theme_earth_colors(cx);
@@ -1320,8 +1251,7 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::NewLines
 			| VisualizerPreset::Valleys
 			| VisualizerPreset::Canyons
-			| VisualizerPreset::Earth
-			| VisualizerPreset::NewEarth => black(),
+			| VisualizerPreset::Earth => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}
@@ -1412,6 +1342,24 @@ mod tests {
 		assert!(!arrives_at_earth(Some(DynamicEarth), ThemeEarth));
 		assert!(!arrives_at_earth(Some(Earth), BlurScope));
 		assert!(!arrives_at_earth(None, BlurScope));
+	}
+
+	#[test]
+	fn a_limited_frame_comes_at_the_refresh_closest_to_its_length() {
+		// Which refresh of a monitor the next frame comes at.
+		let refresh = |hertz: f64, length: Duration| {
+			(1..)
+				.find(|&n| frame_is_due(Duration::from_secs_f64(f64::from(n) / hertz), length))
+				.expect("a frame is due sooner or later")
+		};
+		assert_eq!(refresh(60.0, FRAME_60), 1);
+		assert_eq!(refresh(59.94, FRAME_60), 1);
+		assert_eq!(refresh(100.0, FRAME_60), 2);
+		assert_eq!(refresh(120.0, FRAME_60), 2);
+		assert_eq!(refresh(60.0, FRAME_30), 2);
+		assert_eq!(refresh(120.0, FRAME_30), 4);
+		// A frame that took too long isn't held up any further.
+		assert!(frame_is_due(Duration::from_millis(25), FRAME_60));
 	}
 
 	#[test]

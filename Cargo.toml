@@ -5,7 +5,7 @@ members = ["crates/audious-core", "crates/audious-library", "crates/audious-cli"
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 license = "Apache-2.0"
 # An app, not a library: never uploaded to crates.io. Also lets cargo-about (about.toml) skip
@@ -35,6 +35,10 @@ gpui = "=0.3.0"
 # X11 through Vulkan on Linux, Metal on macOS, Direct3D on Windows). Keep it at the same version
 # as `gpui`.
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+# The library GPUI hands everything to that a screen reader is told. Used directly for what GPUI has
+# no function for: the text and cursor in a text box, and announcements. Keep it at the version
+# `gpui` uses (`cargo tree -i accesskit` should list only one).
+accesskit = "0.24"
 # Same image crate GPUI uses; lets us make smaller, smoothly filtered copies of album covers.
 # GPUI decodes the covers; we only need PNG, for the Earth visualizer's built-in map of the ice.
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -51,6 +55,12 @@ log = "0.4"
 # EBU R128 loudness measurement, used by the ReplayGain scan. Pure Rust.
 ebur128 = "0.1.11"
 env_logger = "0.11"
+
+# Keep less debugging information in debug builds, as Zed does: they build faster and take far
+# less disk space. Crash reports still name functions and lines, but lldb can't show the values of
+# variables; delete these two lines to get that back.
+[profile.dev]
+debug = "limited"
 
 # Optimise dependencies (decoder, resampler, GPUI) even in debug builds, so `cargo run` plays and
 # draws smoothly. Our own crates stay unoptimised, so stepping through them in lldb still works.

@@ -292,6 +292,9 @@ pub fn effect_rows(
 			rows.push(("Gain applied", applied_gain_text(&applied)));
 		}
 	}
+	if path.skip_silence {
+		rows.push(("Skip silence", "quiet start and end left out".into()));
+	}
 	if path.equalizer {
 		rows.push(("Equalizer", equalizer_text(settings)));
 	}
@@ -710,11 +713,13 @@ mod tests {
 		SignalPath {
 			lossy_source: false,
 			dsd_source: false,
+			damaged: false,
 			resampling: None,
 			reduced_precision: None,
 			dropped_channels: None,
 			volume_scaled: false,
 			replay_gain: false,
+			skip_silence: false,
 			equalizer: false,
 			extra_stereo: false,
 			mono: false,
@@ -744,6 +749,7 @@ mod tests {
 					sample_rate: 44_100,
 					channels: 2,
 					bits_per_sample: Some(16),
+					float: false,
 				},
 				duration: Some(Duration::from_secs(172)),
 				total_frames: Some(7_585_200),
@@ -1051,6 +1057,7 @@ mod tests {
 			..Settings::default()
 		};
 		let path = SignalPath {
+			skip_silence: true,
 			equalizer: true,
 			extra_stereo: true,
 			crossfade: true,
@@ -1085,6 +1092,10 @@ mod tests {
 		);
 		assert_eq!(row(&rows, "Extra stereo"), Some("intensity 3.5"));
 		assert_eq!(row(&rows, "Crossfade"), Some("8 s"));
+		assert_eq!(
+			row(&rows, "Skip silence"),
+			Some("quiet start and end left out")
+		);
 		assert_eq!(row(&rows, "Limiter"), None, "inactive effects stay out");
 	}
 

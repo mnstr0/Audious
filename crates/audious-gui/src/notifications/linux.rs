@@ -165,14 +165,14 @@ fn notify_args(content: &Content, art: Option<&Path>) -> NotifyArgs {
 		);
 	}
 	(
-		"audious".to_string(), // app name
-		0,                     // replaces_id: none, always a new notification
-		String::new(),         // app icon
-		content.title.clone(), // summary
-		body_text(content),    // body
-		actions(),             // buttons: Skip and Pause, like Audacious'
-		hints,                 // hints
-		-1i32,                 // expire: the server's default timeout
+		crate::APP_NAME.to_string(), // app name
+		0,                           // replaces_id: none, always a new notification
+		String::new(),               // app icon
+		content.title.clone(),       // summary
+		body_text(content),          // body
+		actions(),                   // buttons: Skip and Pause, like Audacious'
+		hints,                       // hints
+		-1i32,                       // expire: the server's default timeout
 	)
 }
 

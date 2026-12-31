@@ -25,7 +25,6 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `Space` | Play / pause |
 | `Shift + Space` | Stop |
-| `Shift + F` | Play the shown playlist: from the track it was left on (marked with a pause icon), otherwise from the top (from a random track with shuffle on). Does nothing on the playlist already playing. In the playlists panel it plays the highlighted playlist instead (see [Playlists panel](#playlists-panel)) |
 | `V` | Mute / unmute |
 | `R` | Repeat: off, playlist, track |
 | `Shift + R` | Shuffle on / off (with shuffle on, a playlist started from the top opens on a random track) |
@@ -34,7 +33,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 
 | Shortcut | Action |
 |---|---|
-| `F` or `Enter` | Play the selected track |
+| `F` or `Enter` | Play the selected track. On the playlist tabs, or with no track selected (as after switching playlist with `Q` / `E`), play the shown playlist from where it was left (carries on if it is already playing, otherwise from the top, or from a random track with shuffle on). The track it was left on is marked with a pause icon |
 | `X` or `Delete` | Remove the selected tracks |
 | `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and moving a playlist (with a drag or the playlists panel), newest first. Closing a playlist isn't undone (use `Ctrl + Shift + T`) and clears this history |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
@@ -59,7 +58,10 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | Drag within a playlist | Move the tracks to where they're dropped |
 | Drag to another playlist (onto its tab, or into it once hovering the tab has opened it) | Copy the tracks there; the first playlist keeps them |
 | `Shift` + drag to another playlist (hold `Shift` as you let go) | Move the tracks there instead |
-| `Alt` + scroll, anywhere in the window (`⌥ Option` + scroll on macOS) | Seek 5 s per wheel notch, like scrolling on the seek bar. Works over popups and in the miniplayer and full-screen visualizer too |
+| Drag out of the window (Linux on Wayland, macOS) | Give the tracks' files to another program, such as a file manager |
+| Middle-click in a text field (Linux) | Paste the text selected last, in Audious or any other program |
+| Right-click + scroll, anywhere in the window (hold the right button while scrolling) | Seek 5 s per wheel notch, like scrolling on the seek bar. Works over popups and in the miniplayer and full-screen visualizer too. Right-clicking outside an open menu closes it, and right-clicking the title bar can open the desktop's window menu instead |
+| `Alt` + right-click + scroll (`⌥ Option` on macOS) | The same, but 10 s per wheel notch |
 
 ## Library
 
@@ -88,7 +90,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 |---|---|
 | `W` / `S` (`↑` / `↓`) | Move the highlight |
 | `Alt + Shift + W` / `Alt + Shift + S` (`Alt + Shift + ↑` / `↓`) | Move the highlighted playlist up / down (its tab moves left / right) |
-| `F`, `Enter` or `Shift + F` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
+| `F` or `Enter` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
 | `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Shift + T` brings it back) |
 
 ## Focus, view and popups
@@ -97,7 +99,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 |---|---|
 | `Tab` | Switch focus between the playlist and the side panel (library or playlists) |
 | `Alt + A` / `Alt + D` (`Alt + ←` / `→`) | Focus the side panel / the playlist |
-| `Alt + W` (`Alt + ↑`) | Focus the playlist tabs (when shown; in the library list, only `Alt + ↑`, as `Alt + W` goes to the search box): `A` / `D` (`←` / `→`) switch playlist, `X` or `Delete` closes it |
+| `Alt + W` (`Alt + ↑`) | Focus the playlist tabs (when shown; in the library list, only `Alt + ↑`, as `Alt + W` goes to the search box): `A` / `D` (`←` / `→`) switch playlist, `F` or `Enter` plays it from where it was left, `X` or `Delete` closes it |
 | `S` or `↓` | From the tabs, go to the first track |
 | `Alt + S` (`Alt + ↓`) | From the tabs, go back to the track last selected in that playlist (the first track if there is none) |
 | `Shift + Tab` | Show which panel has focus |
@@ -107,7 +109,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Ctrl + B` | Show / hide the library (in place of the playlists panel) |
 | `Ctrl + P` | Show / hide the playlists panel (in place of the library) |
 | `Ctrl + Shift + B` | Show / hide the now-playing panel |
-| `Ctrl + Shift + A` | Show / hide the seek bar (seeking with `A` / `D` or `Alt` + scroll still works while it's hidden) |
+| `Ctrl + Shift + A` | Show / hide the seek bar (seeking with `A` / `D` or right-click + scroll still works while it's hidden) |
 | `Ctrl + Shift + V` | Show / hide the visualizer |
 | `Shift + V` | Change the visualizer (opens the list, scrolled to the one in use; needs the visualizer shown) |
 | `Shift + T` | Change the theme (opens the list, scrolled to the one in use; ↑/↓ preview, Esc puts the old one back) |

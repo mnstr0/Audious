@@ -47,7 +47,11 @@ To see the log, use a debug build (without `--release`): the release player has 
 - **Media keys** and the track shown in Windows' volume popup and on the lock screen work through Windows' media controls (`media_controls.rs`). Shuffle and repeat aren't offered there.
 - **Track notifications** are Windows' own. To show Audious' name on them, it adds one entry to the registry, under `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\io.github.mnstr0.audious`.
 - **Window:** Audious draws the title bar and its buttons; Windows does the moving, snapping, resizing and the shadow.
-- **Miniplayer:** can't be opened while the window is maximized; restore the window first.
+- **Miniplayer:** can't be opened while the window is maximized; restore the window first. It doesn't stay above other windows, as it does on KDE Plasma.
+- **Keeping awake:** Audious keeps the computer from going to sleep while music plays, as on Linux, but doesn't keep the screen on during the full-screen visualizer.
+- **Opening a file while Audious is running** starts a second Audious. On Linux the running one plays the file instead.
+- **Dragging tracks out** of the window into another program isn't possible; dragging inside the window works as usual.
+- **Right-click + scroll** to seek: over the title bar or the miniplayer's cover, which Windows treats as a title bar, moving the mouse stops the seeking until you press the right button again.
 - **Color picker:** the eyedropper for the Blur Scope color opens Windows' color dialog, through PowerShell.
 - **Times** in the play history use the clock offset in force today, so a time from the other half of the year (summer or winter time) can be an hour off.
 - **Network folders** are recognised when added by their network name (`\\server\share`). One connected as a drive letter (`Z:`) is treated like a local disk.

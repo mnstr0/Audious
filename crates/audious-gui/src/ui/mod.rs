@@ -4,6 +4,7 @@
 //! All of them are our own code in this folder, built only on GPUI itself, so the app doesn't
 //! depend on any third-party widget library.
 
+pub mod a11y;
 pub mod assets;
 pub mod button;
 mod dialog;
@@ -13,6 +14,7 @@ mod icon;
 pub mod keys;
 pub mod marquee;
 pub mod menu;
+pub mod menu_window;
 pub mod notification;
 pub mod overlay;
 pub mod reveal;

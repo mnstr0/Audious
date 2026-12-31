@@ -28,11 +28,12 @@ use std::rc::Rc;
 
 use gpui::{
 	AnyElement, App, Context, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce,
+	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce, Role,
 	StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea, WindowOptions,
 	div, point, prelude::FluentBuilder, px, white,
 };
 
+use super::a11y::OnSpokenPress;
 use super::window_frame::SHADOW;
 use super::{ActiveTheme, Corners, Icon, IconName, Theme, h_flex, rems_from_px};
 
@@ -303,7 +304,9 @@ fn app_title(theme: &Theme, on_click: Option<TitleClickHandler>) -> impl IntoEle
 		.text_color(theme.muted_foreground)
 		.child(APP_TITLE)
 		.when_some(on_click, |word, on_click| {
-			word.cursor_pointer()
+			word.role(Role::Button)
+				.aria_label(format!("About {APP_TITLE}"))
+				.cursor_pointer()
 				.hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
 				.on_mouse_down(MouseButton::Left, |_, window, cx| {
 					window.prevent_default();
@@ -346,6 +349,18 @@ impl WindowButton {
 			Self::Maximize => "window-maximize",
 			Self::Restore => "window-restore",
 			Self::Close => "window-close",
+		}
+	}
+
+	/// What a screen reader calls the button.
+	fn name(self) -> &'static str {
+		match self {
+			Self::EnterFullScreen => "Enter full screen",
+			Self::ExitFullScreen => "Leave full screen",
+			Self::Minimize => "Minimize",
+			Self::Maximize => "Maximize",
+			Self::Restore => "Restore",
+			Self::Close => "Close",
 		}
 	}
 
@@ -421,6 +436,9 @@ fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 	let ours = system_button.is_none();
 	div()
 		.id(button.id())
+		.role(Role::Button)
+		.aria_label(button.name())
+		.on_spoken_press(move |window, _| button.run(window))
 		.flex()
 		.flex_shrink_0()
 		.items_center()

@@ -64,6 +64,33 @@ impl TextEdit {
 		}
 	}
 
+	/// Where the selection starts and where the cursor is, counted in characters. The same
+	/// number twice when nothing is selected.
+	pub fn selection_in_characters(&self) -> (usize, usize) {
+		let count = |offset: usize| self.text[..offset].chars().count();
+		let anchor = if self.reversed {
+			self.selection.end
+		} else {
+			self.selection.start
+		};
+		(count(anchor), count(self.cursor()))
+	}
+
+	/// The character each word starts at. Stops at character 255, the highest number the
+	/// screen reader library takes.
+	pub fn word_starts(&self) -> Vec<u8> {
+		let mut after_gap = true;
+		let mut starts = Vec::new();
+		for (index, c) in (0..=u8::MAX).zip(self.text.chars()) {
+			let gap = is_word_gap(c);
+			if after_gap && !gap {
+				starts.push(index);
+			}
+			after_gap = gap;
+		}
+		starts
+	}
+
 	/// The selected text.
 	pub fn selected_text(&self) -> &str {
 		&self.text[self.selection.clone()]
@@ -339,6 +366,22 @@ mod tests {
 		e.select_to(4);
 		e.right();
 		assert_eq!(e.selection(), 4..4);
+	}
+
+	#[test]
+	fn the_selection_is_counted_in_characters() {
+		let mut e = with("né🎵x", "né🎵".len());
+		assert_eq!(e.selection_in_characters(), (3, 3));
+		e.select_left();
+		e.select_left();
+		assert_eq!(e.selection_in_characters(), (3, 1));
+	}
+
+	#[test]
+	fn words_start_after_gaps() {
+		assert_eq!(with("né, two  x", 0).word_starts(), [0, 4, 9]);
+		assert!(with("", 0).word_starts().is_empty());
+		assert_eq!(with(&"a ".repeat(200), 0).word_starts().len(), 128);
 	}
 
 	#[test]

@@ -19,7 +19,8 @@ const KNOB_GAP: f32 = 2.0;
 /// What runs when the switch is flipped; it gets the new state.
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// An on/off switch.
+/// An on/off switch. It says nothing to screen readers itself: the settings row or focus frame
+/// around it has the keyboard focus, and speaks for it.
 ///
 /// ```ignore
 /// Switch::new("shuffle").checked(on).on_click(|on, _, cx| set_shuffle(on, cx))

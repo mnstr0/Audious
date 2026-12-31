@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics, ToggleMiniPlayer};
 use crate::ui::IconName;
+use crate::ui::a11y::{OnSpokenPress, SpokenLine};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, Corners, h_flex, rems_from_px, v_flex};
 use gpui::{
 	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Hsla, Image,
 	ImageFormat, ImageId, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-	Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-	div, hsla, img, prelude::FluentBuilder, px,
+	Pixels, Render, RenderImage, Role, SharedString, StatefulInteractiveElement, Styled,
+	StyledImage, TextRun, Window, div, font, hsla, img, prelude::FluentBuilder, px, rems, text,
 };
 
 use audious_core::SignalPath;
@@ -584,7 +585,10 @@ fn label_value(
 	cx: &App,
 ) -> impl IntoElement {
 	let theme = cx.theme();
+	let value = value.into();
 	h_flex()
+		.id(label)
+		.spoken_line(format!("{label}: {value}"))
 		.gap_2()
 		.text_xs()
 		.child(
@@ -599,7 +603,7 @@ fn label_value(
 				.min_w_0()
 				.truncate()
 				.when(mono, |d| d.font_family(theme.mono_font_family.clone()))
-				.child(value.into()),
+				.child(value),
 		)
 }
 
@@ -617,8 +621,9 @@ pub fn path_color(path: &SignalPath, theme: &crate::ui::Theme) -> gpui::Hsla {
 /// Tooltip listing every audio detail (from [`format::audio_details`]) as label/value rows.
 /// Used on the signal-path text here and in the status bar.
 pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
-	Tooltip::element(move |_, cx| {
+	Tooltip::element(move |window, cx| {
 		let theme = cx.theme();
+		let label_width = widest_label(&rows, &theme.font_family, window);
 		v_flex()
 			.gap_0p5()
 			.text_xs()
@@ -628,14 +633,41 @@ pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 					.items_start()
 					.child(
 						div()
-							.w(rems_from_px(72.))
+							.w(label_width)
 							.flex_shrink_0()
+							.whitespace_nowrap()
 							.text_color(theme.muted_foreground)
 							.child(*label),
 					)
-					.child(div().max_w(rems_from_px(360.)).child(value.clone()))
+					.child(div().max_w(rems_from_px(400.)).child(value.clone()))
 			}))
 	})
+}
+
+/// How wide the longest label in `rows` is in the font called `family`, at the tooltip's text
+/// size (`text_xs`). Measured because a monospaced font (the retro style) needs more room than
+/// the others.
+fn widest_label(rows: &[(&'static str, String)], family: &SharedString, window: &Window) -> Pixels {
+	let font_size = rems(0.75).to_pixels(window.rem_size());
+	let widest = rows
+		.iter()
+		.map(|(label, _)| {
+			let run = TextRun {
+				len: label.len(),
+				font: font(family.clone()),
+				color: hsla(0., 0., 0., 1.),
+				background_color: None,
+				underline: None,
+				strikethrough: None,
+			};
+			let line = window
+				.text_system()
+				.layout_line(*label, font_size, &[run], None);
+			line.width
+		})
+		.fold(px(0.), Pixels::max);
+	// Whole pixels, so rounding never cuts the longest label short.
+	widest.ceil()
 }
 
 /// The tooltip on the signal-path line (status bar and now-playing panel): every audio detail
@@ -684,7 +716,7 @@ impl Render for NowPlayingPanel {
 				.text_sm()
 				.text_color(theme.muted_foreground)
 				.child(div().text_2xl().child(IconName::Music))
-				.child("Nothing playing")
+				.child(text!("Nothing playing"))
 				.into_any_element();
 		};
 		let info = &now.info;
@@ -696,6 +728,7 @@ impl Render for NowPlayingPanel {
 		let genre = library_track.and_then(|t| t.genre.clone());
 		let size = library_track.map(|t| t.size).filter(|&bytes| bytes > 0);
 		let title = labels.title.unwrap_or_default();
+		let spoken_title = title.clone();
 		let (artist, album) = (labels.artist, labels.album);
 		let playing = s.transport == Transport::Playing;
 
@@ -799,6 +832,12 @@ impl Render for NowPlayingPanel {
 						&fonts,
 					)
 					.id("now-playing-title")
+					.role(Role::Button)
+					.aria_label(spoken_title)
+					.aria_description("Shows the playing track in its playlist")
+					.on_spoken_press(|window, cx| {
+						window.dispatch_action(Box::new(ScrollToPlaying), cx)
+					})
 					.min_w_0()
 					.cursor_pointer()
 					.on_click(|_, window, cx| {
@@ -811,14 +850,24 @@ impl Render for NowPlayingPanel {
 				)),
 			)
 			.when_some(artist, |d, a| {
-				d.child(text_cell(div().text_color(theme.foreground), a, &fonts))
+				let spoken = format!("Artist: {a}");
+				d.child(
+					text_cell(div().text_color(theme.foreground), a, &fonts)
+						.id("now-playing-artist")
+						.spoken_line(spoken),
+				)
 			})
 			.when_some(album, |d, a| {
-				d.child(text_cell(
-					div().text_sm().text_color(theme.muted_foreground),
-					a,
-					&fonts,
-				))
+				let spoken = format!("Release: {a}");
+				d.child(
+					text_cell(
+						div().text_sm().text_color(theme.muted_foreground),
+						a,
+						&fonts,
+					)
+					.id("now-playing-release")
+					.spoken_line(spoken),
+				)
 			});
 
 		// The signal-path line, colored by `path_color`; hovering it shows every audio detail.
@@ -831,6 +880,8 @@ impl Render for NowPlayingPanel {
 			.into_iter()
 			.map(|part| div().flex_shrink_0().child(part));
 		let path_row = h_flex()
+			.id("now-playing-path")
+			.spoken_line(format!("Path: {}", now.path))
 			.gap_2()
 			.items_start()
 			.text_xs()
@@ -894,6 +945,9 @@ impl Render for NowPlayingPanel {
 
 		match self.shape {
 			PanelShape::Column { .. } => v_flex()
+				.id("now-playing")
+				.role(Role::Group)
+				.aria_label("Now playing")
 				.size_full()
 				.px_3()
 				.gap_3()
@@ -911,6 +965,9 @@ impl Render for NowPlayingPanel {
 				)
 				.into_any_element(),
 			PanelShape::Strip { .. } => h_flex()
+				.id("now-playing")
+				.role(Role::Group)
+				.aria_label("Now playing")
 				.size_full()
 				.px_3()
 				.py_3()

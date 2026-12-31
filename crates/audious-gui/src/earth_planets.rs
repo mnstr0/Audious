@@ -1,4 +1,4 @@
-//! Where the five planets the eye can see are among the stars, and how bright they look.
+//! Where the six planets the eye can see are among the stars, and how bright they look.
 //!
 //! The stars hardly move, so they are kept in a list ([`crate::earth_stars`]). The planets
 //! wander between them, so their places are worked out from the date.
@@ -96,10 +96,18 @@ const SATURN: Orbit = Orbit {
 	nearest: (92.598_878_31, -0.418_972_16),
 	crossing: (113.662_424_48, -0.288_677_94),
 };
+const URANUS: Orbit = Orbit {
+	size: (19.189_164_64, -0.001_961_76),
+	squash: (0.047_257_44, -0.000_043_97),
+	tilt: (0.772_637_83, -0.002_429_39),
+	longitude: (313.238_104_51, 428.482_027_85),
+	nearest: (170.954_276_30, 0.408_052_81),
+	crossing: (74.016_925_03, 0.042_405_89),
+};
 
-/// Mercury, Venus, Mars, Jupiter and Saturn as seen from the Earth, `days` after noon on
-/// 1 January 2000.
-pub fn planets_at(days: f64) -> [Planet; 5] {
+/// Mercury, Venus, Mars, Jupiter, Saturn and Uranus as seen from the Earth, `days` after noon
+/// on 1 January 2000.
+pub fn planets_at(days: f64) -> [Planet; 6] {
 	let centuries = days / 36_525.0;
 	let earth = EARTH.place(centuries);
 	let seen = |orbit: Orbit, color_index: f32, brightness: fn(View) -> f32| {
@@ -124,6 +132,7 @@ pub fn planets_at(days: f64) -> [Planet; 5] {
 		seen(MARS, 1.36, mars_brightness),
 		seen(JUPITER, 0.83, jupiter_brightness),
 		seen(SATURN, 1.04, saturn_brightness),
+		seen(URANUS, 0.56, uranus_brightness),
 	]
 }
 
@@ -223,14 +232,19 @@ fn saturn_brightness(view: View) -> f32 {
 	-8.914 - 1.825 * open + 0.026 * view.phase - 0.378 * open * (-2.25 * view.phase).exp()
 }
 
+/// Uranus is just bright enough for the eye on a dark night.
+fn uranus_brightness(view: View) -> f32 {
+	series(view.phase, &[-7.110, 6.587e-3, 1.045e-4])
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 
-	/// Mercury, Venus, Mars, Jupiter and Saturn as NASA's Horizons system gives them, seen from
-	/// the Earth's middle at 0:00 UTC: days after noon on 1 January 2000, then each one's right
+	/// Mercury, Venus, Mars, Jupiter, Saturn and Uranus as NASA's Horizons system gives them, seen
+	/// from the Earth's middle at 0:00 UTC: days after noon on 1 January 2000, then each one's right
 	/// ascension, declination (degrees) and magnitude.
-	const HORIZONS: [(f64, [[f32; 3]; 5]); 5] = [
+	const HORIZONS: [(f64, [[f32; 3]; 6]); 5] = [
 		// 1 July 2015, with Venus and Jupiter side by side.
 		(
 			5_659.5,
@@ -240,6 +254,7 @@ mod tests {
 				[94.510, 24.122, 1.493],
 				[144.018, 15.198, -1.795],
 				[237.124, -17.855, 0.240],
+				[18.733, 7.235, 5.891],
 			],
 		),
 		// 21 December 2020, the great conjunction of Jupiter and Saturn.
@@ -251,6 +266,7 @@ mod tests {
 				[20.703, 9.382, -0.528],
 				[302.326, -20.609, -1.978],
 				[302.392, -20.492, 0.682],
+				[34.505, 13.314, 5.740],
 			],
 		),
 		// 24 December 2026.
@@ -262,6 +278,7 @@ mod tests {
 				[161.025, 11.265, 0.044],
 				[148.991, 13.544, -2.355],
 				[8.059, 0.769, 0.705],
+				[60.125, 20.454, 5.613],
 			],
 		),
 		// 10 March 2032.
@@ -273,9 +290,10 @@ mod tests {
 				[21.922, 9.114, 1.423],
 				[296.651, -21.290, -1.998],
 				[75.036, 21.431, -0.016],
+				[82.132, 23.400, 5.617],
 			],
 		),
-		// 8 September 2040, with all five close together.
+		// 8 September 2040, with all but Uranus close together.
 		(
 			14_860.5,
 			[
@@ -284,6 +302,7 @@ mod tests {
 				[194.095, -5.661, 1.674],
 				[185.870, -1.327, -1.680],
 				[190.923, -2.264, 0.914],
+				[128.202, 19.398, 5.625],
 			],
 		),
 	];

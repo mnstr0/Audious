@@ -7,7 +7,8 @@
 //!
 //! Ctrl+click (⌘-click on macOS) and Shift+click pick several rows, and Ctrl+A picks every row
 //! shown (only the matching ones while filtering). A bar under the list then adds them all to
-//! the current playlist or to a new one, and dragging any picked row drags them all.
+//! the current playlist or to a new one. The `+` button on any picked row also adds them all,
+//! and dragging any picked row drags them all.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -19,6 +20,7 @@ use std::time::Instant;
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
+use crate::ui::a11y::{OnSpokenPress, joined, open_state};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
 use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
@@ -27,11 +29,11 @@ use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, rems_from_px, v_flex
 use crate::workspace::dock_heading;
 use audious_library::{AlbumNode, ArtistNode, Index};
 use gpui::{
-	Anchor, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-	MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy,
-	SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
-	prelude::FluentBuilder, px, relative, uniform_list,
+	AccessibleAction, Anchor, App, AppContext, ClickEvent, Context, Entity, EventEmitter,
+	FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent,
+	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+	Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::{
@@ -595,6 +597,7 @@ impl LibraryPanel {
 			.rounded(px(999.))
 			.custom(level_button_style(current != SortOrder::Library, cx))
 			.selected(self.pill_focus == Some(Pill::Sort))
+			.keyboard_here(self.pill_focus == Some(Pill::Sort))
 			.tooltip("Sort")
 			.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
 				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
@@ -631,6 +634,8 @@ impl LibraryPanel {
 			.rounded(px(999.))
 			.custom(level_button_style(self.level == level, cx))
 			.selected(self.pill_focus == Some(Pill::Level(level)))
+			.keyboard_here(self.pill_focus == Some(Pill::Level(level)))
+			.toggled(self.level == level)
 			.on_click(cx.listener(move |this, _, _, cx| this.set_level(level, cx)))
 	}
 
@@ -752,6 +757,7 @@ impl LibraryPanel {
 			.xsmall()
 			.tooltip("History")
 			.selected(self.show_history)
+			.toggled(self.show_history)
 			.on_click(cx.listener(|this, _, _, cx| {
 				this.show_history = !this.show_history;
 				this.history_selected = None;
@@ -860,6 +866,10 @@ impl LibraryPanel {
 				.into_any_element();
 		}
 		div()
+			.id("history-list")
+			.role(Role::ListBox)
+			.aria_size_of_set(count)
+			.aria_label("History")
 			.relative()
 			.flex_1()
 			.min_h_0()
@@ -923,6 +933,7 @@ impl LibraryPanel {
 		rows.into_iter()
 			.map(|(i, label, stamp)| {
 				let selected = self.history_selected == Some(i);
+				let view = cx.entity();
 				let hovered = self.hovered == Some(i) && !no_hover;
 				// As in the library: the highlighted row slides a long name from when the
 				// highlight arrived, a hovered row from when the mouse arrived.
@@ -935,6 +946,15 @@ impl LibraryPanel {
 				};
 				h_flex()
 					.id(("history-row", i))
+					.role(Role::ListBoxOption)
+					.aria_label(joined(&[&label, &stamp]))
+					.aria_selected(selected)
+					.aria_position_in_set(i)
+					.when(selected, |d| d.aria_active_descendant())
+					// Pressing a track plays it, as Enter does.
+					.on_spoken_press(move |_, cx| {
+						view.update(cx, |this, cx| this.activate_history(i, cx))
+					})
 					.w_full()
 					.h(rems_from_px(ROW_HEIGHT))
 					.px_2()
@@ -1009,6 +1029,7 @@ impl LibraryPanel {
 						window.focus(&this.focus, cx);
 						this.click_history(i, ev, cx)
 					}))
+					.map(|d| crate::drag_out::draggable_out(d, cx))
 					.into_any_element()
 			})
 			.collect()
@@ -1375,6 +1396,7 @@ impl LibraryPanel {
 						.ghost()
 						.xsmall()
 						.selected(self.bar_focus == Some(BarButton::Add))
+						.keyboard_here(self.bar_focus == Some(BarButton::Add))
 						.tooltip("Add to the current playlist")
 						.on_click(cx.listener(|this, _, _, cx| this.append_selection(cx))),
 				)
@@ -1384,6 +1406,7 @@ impl LibraryPanel {
 						.outline()
 						.xsmall()
 						.selected(self.bar_focus == Some(BarButton::NewPlaylist))
+						.keyboard_here(self.bar_focus == Some(BarButton::NewPlaylist))
 						.tooltip("Put them in a new playlist")
 						.on_click(cx.listener(|this, _, _, cx| {
 							this.new_playlist_from_selection(false, cx)
@@ -1460,7 +1483,7 @@ impl LibraryPanel {
 		if event.modifiers.shift || event.modifiers.secondary(cx) {
 			return;
 		}
-		let paths = if self.has_multiple() && self.selection.contains(&row) {
+		let paths = if acts_on_selection(row, &self.selection) {
 			self.selection_paths()
 		} else if matches!(row, Row::Track(..)) {
 			self.paths(row)
@@ -1473,6 +1496,20 @@ impl LibraryPanel {
 		});
 	}
 
+	/// The "+" button on row `index`: add its tracks to the end of the current playlist. On one
+	/// of several highlighted rows, that adds every highlighted row's tracks.
+	fn press_add_button(&mut self, index: usize, cx: &mut Context<Self>) {
+		let Some(&row) = self.rows.get(index) else {
+			return;
+		};
+		if acts_on_selection(row, &self.selection) {
+			self.append_selection(cx);
+		} else {
+			self.append(index, cx);
+		}
+	}
+
+	/// Add row `index`'s tracks to the end of the current playlist.
 	fn append(&mut self, index: usize, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;
@@ -1504,6 +1541,11 @@ impl LibraryPanel {
 			.map(|(i, row)| {
 				let selected = self.selected == Some(i);
 				let highlighted = self.selection.contains(&row);
+				let add_tooltip = if acts_on_selection(row, &self.selection) {
+					"Add selected to current playlist"
+				} else {
+					"Add to current playlist"
+				};
 				let (indent, chevron, label, detail, year): (
 					f32,
 					Option<bool>,
@@ -1573,6 +1615,15 @@ impl LibraryPanel {
 					}
 				};
 				let is_track = chevron.is_none();
+				let spoken = joined(&[
+					&label,
+					detail.as_deref().unwrap_or_default(),
+					year.as_deref().unwrap_or_default().trim_start_matches("· "),
+				]);
+				// The panel keeps the keyboard focus, and moves this row or one of its buttons.
+				let keyboard_here =
+					selected && self.bar_focus.is_none() && self.pill_focus.is_none();
+				let (view, opener, closer) = (cx.entity(), cx.entity(), cx.entity());
 				let is_artist = matches!(row, Row::Artist(_));
 				let scrolling = self.scrollbar_drag.get();
 				let no_hover = scrolling || self.keyboard_nav;
@@ -1589,6 +1640,38 @@ impl LibraryPanel {
 				};
 				h_flex()
 					.id(("lib-row", i))
+					.role(Role::TreeItem)
+					.aria_label(spoken)
+					.aria_selected(highlighted)
+					.aria_level(tree_level(row, level))
+					.when(keyboard_here, |d| d.aria_active_descendant())
+					// Pressing a track plays it, as Enter does; other rows open or close.
+					.on_spoken_press(move |_, cx| {
+						view.update(cx, |this, cx| {
+							if is_track {
+								this.activate(i, cx);
+							} else {
+								this.toggle(row);
+								cx.notify();
+							}
+						})
+					})
+					.when_some(chevron, |d, open| {
+						d.aria_expanded(open)
+							.when_some(open_state(open), |d, text| d.aria_description(text))
+							.on_a11y_action(AccessibleAction::Expand, move |_, _, cx| {
+								opener.update(cx, |this, cx| {
+									this.set_expanded(row, true);
+									cx.notify();
+								})
+							})
+							.on_a11y_action(AccessibleAction::Collapse, move |_, _, cx| {
+								closer.update(cx, |this, cx| {
+									this.set_expanded(row, false);
+									cx.notify();
+								})
+							})
+					})
 					.w_full()
 					.h(rems_from_px(ROW_HEIGHT))
 					.pl(rems_from_px(8.0 + indent))
@@ -1694,14 +1777,14 @@ impl LibraryPanel {
 									.icon(IconName::Plus)
 									.ghost()
 									.xsmall()
-									.tooltip("Add to current playlist")
+									.tooltip(add_tooltip)
 									// Pressing the button shouldn't also pick up the track.
 									.on_mouse_down(MouseButton::Left, |_, _, cx| {
 										cx.stop_propagation()
 									})
 									.on_click(cx.listener(move |this, _, _, cx| {
 										cx.stop_propagation();
-										this.append(i, cx);
+										this.press_add_button(i, cx);
 									})),
 							),
 					)
@@ -1718,6 +1801,7 @@ impl LibraryPanel {
 						window.focus(&this.focus, cx);
 						this.click(i, ev, cx)
 					}))
+					.map(|d| crate::drag_out::draggable_out(d, cx))
 					.into_any_element()
 			})
 			.collect()
@@ -1968,6 +2052,13 @@ impl Render for LibraryPanel {
 		let count = self.rows.len();
 
 		v_flex()
+			.id("library-panel")
+			.role(Role::Group)
+			.aria_label(if self.show_history {
+				"History"
+			} else {
+				"Library"
+			})
 			.size_full()
 			.track_focus(&self.focus)
 			.key_context(if self.show_history {
@@ -2151,6 +2242,9 @@ impl Render for LibraryPanel {
 						.into_any_element()
 				} else {
 					div()
+						.id("library-list")
+						.role(Role::Tree)
+						.aria_label("Library")
 						.relative()
 						.flex_1()
 						.min_h_0()
@@ -2182,6 +2276,22 @@ impl Render for LibraryPanel {
 	}
 }
 
+/// How deep `row` sits in the tree when it is shown by `level`, for screen readers: 0 for the
+/// outermost rows.
+fn tree_level(row: Row, level: ViewLevel) -> usize {
+	let depth: usize = match row {
+		Row::Artist(_) => 0,
+		Row::Album(..) => 1,
+		Row::Track(..) => 2,
+	};
+	match level {
+		ViewLevel::Artists => depth,
+		// No artist rows above these, or no rows above these at all.
+		ViewLevel::Albums => depth.saturating_sub(1),
+		ViewLevel::Tracks => 0,
+	}
+}
+
 /// Whether `child` sits directly inside `parent` in the tree (an album inside its artist, or a
 /// track inside its album).
 fn is_child_of(child: Row, parent: Row) -> bool {
@@ -2202,6 +2312,12 @@ fn is_covered(row: Row, selection: &HashSet<Row>) -> bool {
 				selection.contains(&Row::Album(ai, bi)) || selection.contains(&Row::Artist(ai))
 			}
 		}
+}
+
+/// Whether using `row` (dragging it, or pressing its "+" button) works on every highlighted row
+/// instead of just this one: when it is one of several highlighted rows.
+fn acts_on_selection(row: Row, selection: &HashSet<Row>) -> bool {
+	selection.len() > 1 && selection.contains(&row)
 }
 
 /// The rows whose tracks the highlighted rows stand for, in list order. Each highlighted row
@@ -2255,6 +2371,15 @@ fn shift_for_new_play(selected: Option<usize>, len: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn tree_levels_count_from_the_outermost_rows_shown() {
+		assert_eq!(tree_level(Row::Artist(0), ViewLevel::Artists), 0);
+		assert_eq!(tree_level(Row::Track(0, 0, 0), ViewLevel::Artists), 2);
+		assert_eq!(tree_level(Row::Album(0, 0), ViewLevel::Albums), 0);
+		assert_eq!(tree_level(Row::Track(0, 0, 0), ViewLevel::Albums), 1);
+		assert_eq!(tree_level(Row::Track(0, 0, 0), ViewLevel::Tracks), 0);
+	}
 
 	#[test]
 	fn the_library_opens_on_releases() {
@@ -2368,6 +2493,25 @@ mod tests {
 
 	fn picked(rows: &[Row]) -> HashSet<Row> {
 		rows.iter().copied().collect()
+	}
+
+	#[test]
+	fn only_a_row_among_several_picked_ones_acts_on_them_all() {
+		let (first, second, other) = (Row::Album(0, 0), Row::Album(1, 0), Row::Album(2, 0));
+		let several = picked(&[first, second]);
+		assert!(acts_on_selection(first, &several));
+		assert!(acts_on_selection(second, &several));
+		assert!(!acts_on_selection(other, &several), "not picked");
+		assert!(!acts_on_selection(first, &picked(&[first])), "picked alone");
+	}
+
+	#[test]
+	fn several_picked_albums_are_all_included_in_list_order() {
+		let rows = [Row::Album(0, 0), Row::Album(0, 1), Row::Album(1, 0)];
+		assert_eq!(
+			selection_leaves(&rows, &picked(&[Row::Album(1, 0), Row::Album(0, 0)])),
+			[Row::Album(0, 0), Row::Album(1, 0)]
+		);
 	}
 
 	#[test]

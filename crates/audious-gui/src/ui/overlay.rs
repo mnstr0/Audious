@@ -13,9 +13,9 @@ use std::time::Duration;
 use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
 	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
-	ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled, WeakEntity,
-	Window, WindowId, actions, anchored, div, hsla, pattern_slash, point, prelude::FluentBuilder,
-	px, relative, rems,
+	ParentElement, Pixels, Render, Role, ScrollHandle, StatefulInteractiveElement, Styled,
+	WeakEntity, Window, WindowId, actions, anchored, div, hsla, pattern_slash, point,
+	prelude::FluentBuilder, px, relative, rems,
 };
 
 use super::button::Button;
@@ -174,30 +174,36 @@ impl Overlay {
 		let bounds = target_bounds(name, cx)?;
 		let padding = px(SPOTLIGHT_PADDING);
 		let color = theme.primary;
+		let ring = div()
+			.w(bounds.size.width + padding * 2.)
+			.h(bounds.size.height + padding * 2.)
+			.border_2()
+			.border_color(color)
+			.corners_md(theme)
+			.shadow(vec![BoxShadow {
+				color: color.opacity(0.6),
+				offset: point(px(0.), px(0.)),
+				blur_radius: px(10.),
+				spread_radius: px(1.),
+				inset: false,
+			}]);
+		// With "Reduce motion" on, the ring shows steadily until `spotlight` clears it: GPUI then
+		// skips to the end of each animation, where the ring would be invisible.
+		let ring = if cx.reduce_motion() {
+			ring.into_any_element()
+		} else {
+			ring.with_animation(
+				("spotlight", self.spotlights_shown),
+				Animation::new(SPOTLIGHT_DURATION),
+				|ring, progress| ring.opacity(spotlight_opacity(progress)),
+			)
+			.into_any_element()
+		};
 		Some(
 			anchored()
 				.position(point(bounds.origin.x - padding, bounds.origin.y - padding))
 				.position_mode(AnchoredPositionMode::Window)
-				.child(
-					div()
-						.w(bounds.size.width + padding * 2.)
-						.h(bounds.size.height + padding * 2.)
-						.border_2()
-						.border_color(color)
-						.corners_md(theme)
-						.shadow(vec![BoxShadow {
-							color: color.opacity(0.6),
-							offset: point(px(0.), px(0.)),
-							blur_radius: px(10.),
-							spread_radius: px(1.),
-							inset: false,
-						}])
-						.with_animation(
-							("spotlight", self.spotlights_shown),
-							Animation::new(SPOTLIGHT_DURATION),
-							|ring, progress| ring.opacity(spotlight_opacity(progress)),
-						),
-				)
+				.child(ring)
 				.into_any_element(),
 		)
 	}
@@ -327,6 +333,9 @@ impl Overlay {
 			.child(
 				v_flex()
 					.id("dialog")
+					.role(Role::Dialog)
+					.when_some(dialog.title.clone(), |d, title| d.aria_label(title))
+					.when_some(dialog.spoken_text, |d, text| d.aria_description(text))
 					.key_context(DIALOG_CONTEXT)
 					.track_focus(&self.focus)
 					.on_action(cx.listener(|this, _: &CloseDialog, window, cx| {
@@ -437,6 +446,8 @@ impl Overlay {
 				let id = *id;
 				h_flex()
 					.id(("notification", id as usize))
+					.role(Role::Alert)
+					.aria_label(note.message.clone())
 					.w_full()
 					.max_w(rems_from_px(NOTIFICATION_WIDTH))
 					.occlude()
@@ -465,6 +476,7 @@ impl Overlay {
 							.icon(IconName::Close)
 							.ghost()
 							.xsmall()
+							.spoken_name("Dismiss notification")
 							.on_click(cx.listener(move |this, _, _, cx| this.dismiss(id, cx))),
 					)
 			}))

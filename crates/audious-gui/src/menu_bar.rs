@@ -19,11 +19,12 @@ use crate::ui::button::Button;
 use crate::ui::h_flex;
 use crate::ui::keys::bind;
 use crate::ui::menu::PopupMenu;
+use crate::ui::menu_window::menu_layer;
 use gpui::{
 	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
 	InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-	StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, canvas, deferred,
-	div, prelude::FluentBuilder, px,
+	StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div,
+	prelude::FluentBuilder,
 };
 
 use crate::actions::*;
@@ -181,7 +182,9 @@ impl MenuBar {
 		let state = self.state.clone();
 		let target = self.action_target.clone();
 		let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
-			let menu = menu.action_context(target.clone());
+			let menu = menu
+				.spoken_name(kind.label())
+				.action_context(target.clone());
 			build_menu(kind, menu, &state, window, cx)
 		});
 		// The popup closes itself (Esc, an entry clicked, a click elsewhere): forget it.
@@ -208,11 +211,14 @@ impl MenuBar {
 	}
 
 	fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		self.open = None;
-		// After switching menus, the popup that would get focus back is gone. Give it to the
-		// playlist so keyboard shortcuts keep working. (If an entry opened something that took
-		// focus, such as the command palette, leave it there.)
-		if window.focused(cx).is_none() {
+		let on_menu = self
+			.open
+			.take()
+			.is_some_and(|open| open.popup.focus_handle(cx).is_focused(window));
+		// Give the keyboard back to the playlist, so shortcuts keep working and a screen reader
+		// says where you are. (If an entry opened something that took focus, such as the command
+		// palette, leave it there.)
+		if on_menu || window.focused(cx).is_none() {
 			window.focus(&self.action_target, cx);
 		}
 		cx.notify();
@@ -221,6 +227,7 @@ impl MenuBar {
 	/// One menu title, plus its popup when it's the open one.
 	fn render_menu(&self, kind: MenuKind, cx: &mut Context<Self>) -> AnyElement {
 		let is_open = self.open_kind() == Some(kind);
+		let view = cx.entity();
 		div()
 			.id(kind.label())
 			.child(
@@ -229,6 +236,7 @@ impl MenuBar {
 					.ghost()
 					.xsmall()
 					.selected(is_open)
+					.expanded(is_open)
 					.on_mouse_down(
 						MouseButton::Left,
 						cx.listener(move |this, _, window, cx| {
@@ -237,7 +245,16 @@ impl MenuBar {
 							cx.stop_propagation();
 							this.toggle(kind, window, cx);
 						}),
-					),
+					)
+					.on_spoken_press(move |window, cx| {
+						view.update(cx, |this, cx| {
+							if this.open_kind() == Some(kind) {
+								this.close(window, cx);
+							} else {
+								this.show(kind, true, window, cx);
+							}
+						})
+					}),
 			)
 			.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
 				if *hovered {
@@ -246,12 +263,7 @@ impl MenuBar {
 			}))
 			.when_some(self.open.as_ref().filter(|_| is_open), |d, open| {
 				// Drawn on top of everything, just below the title.
-				d.child(deferred(
-					anchored()
-						.anchor(Anchor::TopLeft)
-						.snap_to_window_with_margin(px(8.))
-						.child(div().occlude().top_1().child(open.popup.clone())),
-				))
+				d.child(menu_layer(&open.popup, Anchor::TopLeft, 0., cx))
 			})
 			.into_any_element()
 	}

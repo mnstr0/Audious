@@ -23,8 +23,10 @@ use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
+use crate::ui::a11y::{SpokenLine, announcement, joined, name_with_value};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
+use crate::ui::menu_window::menu_layer;
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::window_frame::SHADOW;
@@ -36,11 +38,11 @@ use gpui::{
 	Anchor, Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
 	CursorStyle, Decorations, DismissEvent, DispatchPhase, DragMoveEvent, EmptyView, Entity,
 	ExternalPaths, FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource,
-	InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render,
+	InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, Role,
 	ScrollEvent, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled,
-	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, anchored, black,
-	canvas, deferred, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
+	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, black, canvas, div,
+	ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -50,6 +52,9 @@ use crate::effects_dialog;
 use crate::equalizer_dialog;
 use crate::format;
 use crate::full_visualizer::{self, CardClock, CardDetails};
+#[cfg(target_os = "linux")]
+use crate::keep_above::KeepAbove;
+use crate::keep_awake::KeepAwake;
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::{LibraryPanel, PlaylistCreated, TrackPressed};
@@ -370,15 +375,31 @@ fn dock(title: &'static str, cx: &App) -> gpui::Div {
 	dock_frame(cx).child(dock_heading(title, cx))
 }
 
+/// `view` in a box of the given `size`, cached: it is only drawn again when it changes itself.
+///
+/// Not while a screen reader is running: GPUI doesn't tell it about the contents of a view that
+/// wasn't drawn again, so the whole panel would vanish for it.
+fn cached(view: impl Into<AnyView>, size: StyleRefinement, window: &Window) -> AnyElement {
+	let view = view.into();
+	if window.is_a11y_active() {
+		let mut frame = div();
+		*frame.style() = size;
+		return frame.child(view).into_any_element();
+	}
+	view.cached(size).into_any_element()
+}
+
 /// The library panel, cached so it is only redrawn when it changes itself. It fills the rest
 /// of its dock. The panel draws its own "LIBRARY" heading so its focus line can sit above it.
-fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
-	AnyView::from(library.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+fn cached_library(library: &Entity<LibraryPanel>, window: &Window) -> AnyElement {
+	let size = StyleRefinement::default().flex_1().min_h_0().w_full();
+	cached(library.clone(), size, window)
 }
 
 /// The playlists panel, cached like the library (it redraws itself when the playlists change).
-fn cached_playlists(playlists: &Entity<PlaylistsPanel>) -> impl IntoElement {
-	AnyView::from(playlists.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+fn cached_playlists(playlists: &Entity<PlaylistsPanel>, window: &Window) -> AnyElement {
+	let size = StyleRefinement::default().flex_1().min_h_0().w_full();
+	cached(playlists.clone(), size, window)
 }
 
 /// Splits dropped paths into folders (kept) and a count of everything else (loose files).
@@ -660,8 +681,12 @@ fn import_note(imported: &ImportedPlaylist) -> Notification {
 
 /// The now-playing panel, cached so it is only redrawn when it changes itself (not on every
 /// playback position tick that redraws the seek bar).
-fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
-	AnyView::from(panel.clone()).cached(StyleRefinement::default().size_full())
+fn cached_now_playing(panel: &Entity<NowPlayingPanel>, window: &Window) -> AnyElement {
+	cached(
+		panel.clone(),
+		StyleRefinement::default().size_full(),
+		window,
+	)
 }
 
 /// Thickness of every draggable resize strip (pixels). Wider means an easier target to grab.
@@ -727,6 +752,9 @@ pub struct Workspace {
 	/// drawn and shared with the overlay so notifications appear below them.
 	top_bars_height: Rc<Cell<Pixels>>,
 	seek: Entity<SliderState>,
+	/// Whether the right mouse button is held, which makes the wheel seek. Shared (`Rc`) with the
+	/// mouse listeners.
+	right_button: Rc<RightButton>,
 	/// While the seek slider is dragged: the previewed position.
 	seek_preview: Option<Duration>,
 	volume: Entity<SliderState>,
@@ -777,6 +805,11 @@ pub struct Workspace {
 	mini_fade: Fader,
 	/// Whether the mouse was pressed on the miniplayer's cover, so moving it moves the window.
 	mini_press: bool,
+	/// Keeps the window above others while the miniplayer is shown.
+	#[cfg(target_os = "linux")]
+	keep_above: KeepAbove,
+	/// Keeps the computer awake, and the screen on, while they should be.
+	keep_awake: KeepAwake,
 	/// The size the window should take but may not have yet.
 	wanted_size: Option<WantedSize>,
 	/// Counts down to checking the size after a resize; each resize replaces it.
@@ -843,6 +876,9 @@ impl Workspace {
 		})
 		.detach();
 
+		let reduce_motion = state.read(cx).settings.reduce_motion;
+		cx.set_reduce_motion(reduce_motion);
+
 		let initial_volume = state.read(cx).settings.volume;
 		let volume = cx.new(|_| {
 			SliderState::new()
@@ -875,6 +911,10 @@ impl Workspace {
 
 		// Keep the sliders in step with playback (unless the user is dragging).
 		cx.observe_in(&state, window, |this, state, window, cx| {
+			// GPUI redraws the windows if this changed, and does nothing otherwise.
+			let reduce_motion = state.read(cx).settings.reduce_motion;
+			cx.set_reduce_motion(reduce_motion);
+			this.update_keep_awake(cx);
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
 			// A new track brings the full-screen visualizer's card back.
@@ -970,6 +1010,7 @@ impl Workspace {
 			top_bars_height: overlay.read(cx).notification_top(),
 			overlay,
 			seek,
+			right_button: Rc::default(),
 			seek_preview: None,
 			volume,
 			unmute_to: None,
@@ -992,6 +1033,9 @@ impl Workspace {
 			mini_side: mini_player::DEFAULT_SIDE,
 			mini_fade: Fader::default(),
 			mini_press: false,
+			#[cfg(target_os = "linux")]
+			keep_above: KeepAbove::start(cx),
+			keep_awake: KeepAwake::default(),
 			wanted_size: None,
 			settle_timer: None,
 			output_menu: None,
@@ -1049,7 +1093,7 @@ impl Workspace {
 	/// The top row: File / Playlist / Output / View menus. It is also the window's title bar
 	/// (drag it to move the window; the window buttons sit on its right). Clicking the app's
 	/// name in the middle opens the About popup, like About > About Audious….
-	fn render_menu_bar(&self, cx: &App) -> impl IntoElement {
+	fn render_menu_bar(&self, window: &Window, cx: &App) -> impl IntoElement {
 		TitleBar::new()
 			// Opened directly rather than through the `OpenAbout` action: actions start from
 			// the focused element, so with nothing in the workspace focused (say, after a
@@ -1062,11 +1106,27 @@ impl Workspace {
 			// space the title bar leaves for it; without a size it would be 0 x 0 and the
 			// menu titles would hang below the bar's centre line.
 			.when(!native_menu_bar(), |bar| {
-				bar.contents_width(self.menu_bar.read(cx).width()).child(
-					AnyView::from(self.menu_bar.clone())
-						.cached(StyleRefinement::default().size_full()),
-				)
+				bar.contents_width(self.menu_bar.read(cx).width())
+					.child(cached(
+						self.menu_bar.clone(),
+						StyleRefinement::default().size_full(),
+						window,
+					))
 			})
+	}
+
+	/// What a screen reader says when another track starts ("Around the World by Daft Punk"),
+	/// if that is turned on in Settings and something is playing.
+	fn track_announcement(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+		let s = self.state.read(cx);
+		let labels = s.now_labels().filter(|_| s.settings.announce_tracks)?;
+		// Nothing to say for a file without a title.
+		let title = labels.title.filter(|title| !title.is_empty())?;
+		let text = match labels.artist {
+			Some(artist) => format!("{title} by {artist}"),
+			None => title,
+		};
+		Some(announcement("track-announcement", text))
 	}
 
 	/// The row under the menus: transport buttons, shuffle/repeat, the playing track, volume.
@@ -1080,7 +1140,12 @@ impl Workspace {
 				labels.title.unwrap_or_default().into(),
 				labels.artist.map(|a| format!(" — {a}").into()),
 			),
-			None => ("audious".into(), None),
+			None => (crate::APP_NAME.into(), None),
+		};
+		let spoken_title = match (&s.now, &now_artist) {
+			(Some(_), Some(artist)) => format!("Now playing: {now_title}{artist}"),
+			(Some(_), None) => format!("Now playing: {now_title}"),
+			(None, _) => "Nothing playing".to_string(),
 		};
 		// Elapsed and total time for the playing track. Elapsed follows the seek slider while
 		// it is dragged.
@@ -1126,6 +1191,9 @@ impl Workspace {
 					.child(
 						div()
 							.id("now-title")
+							.role(Role::Button)
+							.aria_label(spoken_title)
+							.aria_description("Shows the playing track in its playlist")
 							.ml_2()
 							// Only as wide as its text, so the time can sit right after it.
 							// It still shrinks (and truncates with "…") when space runs out.
@@ -1194,7 +1262,8 @@ impl Workspace {
 							.child(
 								Slider::new(&self.volume)
 									.disabled(volume_locked)
-									.dim_unless_playing(playing),
+									.dim_unless_playing(playing)
+									.spoken("Volume", format!("{}%", (volume * 100.0).round())),
 							),
 					),
 			)
@@ -1223,9 +1292,11 @@ impl Workspace {
 				),
 			)
 			.child(
-				transport_button("play", play_icon, "Play / Pause (Space)").on_click(cx.listener(
-					|this, _, _, cx| update_state(&this.state, cx, |s| s.toggle_pause()),
-				)),
+				transport_button("play", play_icon, "Play / Pause (Space)")
+					.spoken_name(if playing { "Pause" } else { "Play" })
+					.on_click(cx.listener(|this, _, _, cx| {
+						update_state(&this.state, cx, |s| s.toggle_pause())
+					})),
 			)
 			.child(
 				transport_button("stop", IconName::Square, "Stop (Shift+Space)").on_click(
@@ -1317,6 +1388,11 @@ impl Workspace {
 			None
 		};
 		let show_minus = remaining.is_some();
+		let spoken_position = format!(
+			"{} of {}",
+			format::time(position),
+			format::total_time(duration)
+		);
 		let right_time = remaining.unwrap_or_else(|| format::total_time(duration));
 		h_flex()
 			.h(rems_from_px(34.))
@@ -1351,12 +1427,21 @@ impl Workspace {
 				div().flex_1().child(
 					Slider::new(&self.seek)
 						.disabled(!enabled)
-						.dim_unless_playing(playing),
+						.dim_unless_playing(playing)
+						.spoken(
+							name_with_value("Position", &spoken_position),
+							spoken_position,
+						),
 				),
 			)
 			.child(
 				div()
 					.id("seek-total-time")
+					.role(Role::Button)
+					.aria_label(format!(
+						"{} {right_time}",
+						if show_minus { "Time left" } else { "Length" }
+					))
 					// Room for `-1:02:03`, the longest it gets.
 					.w(rems_from_px(56.))
 					.cursor_pointer()
@@ -1473,6 +1558,7 @@ impl Workspace {
 				d.child(
 					div()
 						.id("status-signal-path")
+						.spoken_line(text.trim_start_matches("● ").to_string())
 						.font_family(theme.mono_font_family.clone())
 						.min_w_0()
 						.truncate()
@@ -1508,7 +1594,9 @@ impl Workspace {
 						})),
 				)
 			})
-			.when_some(playlist_info, |d, t| d.child(t))
+			.when_some(playlist_info, |d, t| {
+				d.child(div().id("status-playlist").spoken_line(t.clone()).child(t))
+			})
 			.child(output_button)
 			.when(exclusive_output_supported(), |d| {
 				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
@@ -1580,6 +1668,7 @@ impl Workspace {
 					.ghost()
 					.xsmall()
 					.selected(self.output_menu.is_some())
+					.expanded(self.output_menu.is_some())
 					.tooltip("Choose output device")
 					// On press, not on click: pressing also counts as a click outside the open
 					// menu, which has closed it by the time the button is released. A click
@@ -1587,22 +1676,26 @@ impl Workspace {
 					.on_mouse_down(
 						MouseButton::Left,
 						cx.listener(|this, _, window, cx| this.toggle_output_menu(window, cx)),
-					),
+					)
+					.on_spoken_press({
+						let view = cx.entity();
+						move |window, cx| {
+							view.update(cx, |this, cx| this.toggle_output_menu(window, cx))
+						}
+					}),
 			)
 			.when_some(self.output_menu.as_ref(), |d, (menu, _)| {
-				d.child(
-					div().absolute().top_0().right_0().child(deferred(
-						anchored()
-							.anchor(Anchor::BottomRight)
-							.snap_to_window_with_margin(px(8.))
-							.child(div().occlude().mb_1().child(menu.clone())),
-					)),
-				)
+				d.child(div().absolute().top_0().right_0().child(menu_layer(
+					menu,
+					Anchor::BottomRight,
+					0.,
+					cx,
+				)))
 			})
 	}
 
 	/// The playlist, which also accepts files dragged in from Dolphin (or any file manager).
-	fn render_playlist_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_playlist_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
 		div()
 			.id("playlist-drop")
 			.flex_1()
@@ -1615,22 +1708,24 @@ impl Workspace {
 			}))
 			// Cached: redrawn only when the playlist view itself is notified, not on every
 			// position tick that redraws the seek bar.
-			.child(
-				AnyView::from(self.playlist.clone()).cached(StyleRefinement::default().size_full()),
-			)
+			.child(cached(
+				self.playlist.clone(),
+				StyleRefinement::default().size_full(),
+				window,
+			))
 	}
 
 	/// What the left dock (or the portrait strip) shows: the library or the playlists panel.
-	fn render_left_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+	fn render_left_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		match self.state.read(cx).settings.left_panel {
-			LeftPanel::Library => self.render_library_drop(cx).into_any_element(),
-			LeftPanel::Playlists => cached_playlists(&self.playlists).into_any_element(),
+			LeftPanel::Library => self.render_library_drop(window, cx).into_any_element(),
+			LeftPanel::Playlists => cached_playlists(&self.playlists, window),
 		}
 	}
 
 	/// The library panel, which also accepts folders dragged in from Dolphin (or any file
 	/// manager) and adds them as music folders.
-	fn render_library_drop(&self, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_library_drop(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
 		v_flex()
 			.id("library-drop")
 			.flex_1()
@@ -1640,7 +1735,7 @@ impl Workspace {
 			.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
 				this.add_library_folders(paths.paths(), window, cx)
 			}))
-			.child(cached_library(&self.library))
+			.child(cached_library(&self.library, window))
 	}
 
 	/// The visualizer band under the toolbar, full width in every layout, if it is turned on.
@@ -1978,7 +2073,20 @@ impl Workspace {
 			.and_then(|t| t.year);
 		// Lines too long for the window slide, starting over with each track.
 		let slide_from = self.card.slide_started(now);
-		let details = v_flex().flex_1().min_w_0().gap_0p5();
+		let spoken = match &labels {
+			None => "Nothing playing".to_string(),
+			Some(labels) => joined(&[
+				labels.title.as_deref().unwrap_or_default(),
+				labels.artist.as_deref().unwrap_or_default(),
+				labels.album.as_deref().unwrap_or_default(),
+			]),
+		};
+		let details = v_flex()
+			.id("mini-details")
+			.spoken_line(spoken)
+			.flex_1()
+			.min_w_0()
+			.gap_0p5();
 		let details = match labels {
 			None => details.child(
 				div()
@@ -2108,11 +2216,11 @@ impl Workspace {
 						.w(px(left_width))
 						.border_r_1()
 						.border_color(theme.sidebar_border)
-						.child(self.render_left_panel(cx)),
+						.child(self.render_left_panel(window, cx)),
 				)
 				.child(resize_handle(DockSide::Left, cx))
 			})
-			.child(self.render_playlist_area(cx))
+			.child(self.render_playlist_area(window, cx))
 			.when(right.visible, |d| {
 				d.child(resize_handle(DockSide::Right, cx)).child(
 					dock("NOW PLAYING", cx)
@@ -2122,7 +2230,7 @@ impl Workspace {
 						.border_color(theme.sidebar_border)
 						// Same as the strip: a click here keeps focus where it was.
 						.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-						.child(cached_now_playing(&self.now_playing)),
+						.child(cached_now_playing(&self.now_playing, window)),
 				)
 			})
 			.into_any_element()
@@ -2130,7 +2238,12 @@ impl Workspace {
 
 	/// The now-playing strip for portrait windows. It always sits at the bottom, just above
 	/// the seek bar, with its top edge (facing the playlist) draggable to change its height.
-	fn render_now_playing_strip(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render_now_playing_strip(
+		&self,
+		height: f32,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
 		let theme = cx.theme();
 		let strip = div()
 			.relative()
@@ -2148,7 +2261,7 @@ impl Workspace {
 			// Clicking here must not move keyboard focus off the playlist or library (which
 			// would hide their accent line and replay its flash when focus returns).
 			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-			.child(cached_now_playing(&self.now_playing))
+			.child(cached_now_playing(&self.now_playing, window))
 			.child(height_resize_handle(
 				"resize-now-playing-strip",
 				true,
@@ -2178,7 +2291,7 @@ impl Workspace {
 			.flex_1()
 			.min_h_0()
 			.overflow_hidden()
-			.child(self.render_playlist_area(cx))
+			.child(self.render_playlist_area(window, cx))
 			.when(self.portrait_library_open, |d| {
 				d.child(
 					dock_frame(cx)
@@ -2190,7 +2303,7 @@ impl Workspace {
 						// Listened for here so the event carries this strip's position (see
 						// `resize_portrait_library`).
 						.on_drag_move(cx.listener(Self::resize_portrait_library))
-						.child(self.render_left_panel(cx))
+						.child(self.render_left_panel(window, cx))
 						.child(height_resize_handle(
 							"resize-portrait-library",
 							true,
@@ -2200,7 +2313,7 @@ impl Workspace {
 				)
 			})
 			.when(show_now_playing, |d| {
-				d.child(self.render_now_playing_strip(strip_height, cx))
+				d.child(self.render_now_playing_strip(strip_height, window, cx))
 			})
 			.into_any_element()
 	}
@@ -2810,6 +2923,7 @@ impl Workspace {
 		let max_height = window.viewport_size().height * 0.6;
 		let workspace = cx.entity().downgrade();
 		let menu = open_menu(false, window, cx, move |menu, _, _| {
+			let menu = menu.spoken_name("Output device");
 			choices
 				.into_iter()
 				.fold(menu.max_height(max_height), |menu, choice| {
@@ -3119,7 +3233,8 @@ impl Workspace {
 		});
 	}
 
-	/// Show or hide the seek bar. Seeking with the keyboard or Alt + scroll works either way.
+	/// Show or hide the seek bar. Seeking with the keyboard or right-click + scroll works
+	/// either way.
 	fn toggle_seek_bar(&mut self, _: &ToggleSeekBar, _: &mut Window, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			s.settings.show_seek_bar = !s.settings.show_seek_bar
@@ -3197,6 +3312,8 @@ impl Workspace {
 		self.full_visualizer = Some(FullScreenVisualizer {
 			window_was_full_screen,
 		});
+		self.update_keep_above();
+		self.update_keep_awake(cx);
 		// Show the now-playing card again from the start.
 		self.card.show(Instant::now());
 		self.start_pointer_countdown(cx);
@@ -3209,6 +3326,8 @@ impl Workspace {
 		let Some(full) = self.full_visualizer.take() else {
 			return;
 		};
+		self.update_keep_above();
+		self.update_keep_awake(cx);
 		if !full.window_was_full_screen && window.is_fullscreen() {
 			window.toggle_fullscreen();
 		}
@@ -3253,6 +3372,8 @@ impl Workspace {
 				None => full_screen,
 			},
 		});
+		self.update_keep_above();
+		self.update_keep_awake(cx);
 		if full_screen {
 			window.toggle_fullscreen();
 		}
@@ -3273,6 +3394,8 @@ impl Workspace {
 		let Some(mini) = self.mini.take() else {
 			return;
 		};
+		self.update_keep_above();
+		self.update_keep_awake(cx);
 		if window_is_free(window) && (mini.was_maximized || mini.was_full_screen) {
 			// It fills the screen again now; the old size is for when it is restored.
 			self.wanted_size = Some(WantedSize {
@@ -3303,6 +3426,22 @@ impl Workspace {
 			window.focus(&self.playlist.focus_handle(cx), cx);
 		}
 		cx.notify();
+	}
+
+	/// Keep the window above others while the miniplayer is what it shows (KDE Plasma only).
+	/// Not while the full-screen visualizer covers it: that would hide every other window.
+	fn update_keep_above(&mut self) {
+		#[cfg(target_os = "linux")]
+		self.keep_above
+			.set(self.mini.is_some() && self.full_visualizer.is_none());
+	}
+
+	/// Keep the computer awake while music plays, and the screen on too while the full-screen
+	/// visualizer is shown.
+	fn update_keep_awake(&mut self, cx: &App) {
+		let playing = self.state.read(cx).transport == Transport::Playing;
+		self.keep_awake
+			.update(playing, self.full_visualizer.is_some(), cx);
 	}
 
 	/// Resize the window to `size` (shadow included), now or as soon as it can be resized.
@@ -3416,20 +3555,47 @@ impl Workspace {
 		}
 	}
 
-	/// An invisible layer that makes Alt + scroll anywhere in the window work like scrolling on
-	/// the seek bar. It listens in the capture phase, which runs before the lists and sliders
-	/// under the mouse see the scroll, and stops it there so they don't move as well.
-	fn render_alt_scroll_seek(&self) -> impl IntoElement {
+	/// An invisible layer that makes scrolling with the right mouse button held, anywhere in the
+	/// window, work like scrolling on the seek bar. It listens in the capture phase, which runs
+	/// before the lists and sliders under the mouse see the scroll, and stops it there so they
+	/// don't move as well. With Alt held too, it seeks twice as far.
+	fn render_right_button_seek(&self) -> impl IntoElement {
 		let (state, seek) = (self.state.clone(), self.seek.clone());
+		let right_button = self.right_button.clone();
 		canvas(
 			|_, _, _| {},
 			move |_, _, window, _| {
+				// A scroll doesn't say which buttons are held, so keep track of the right one.
+				let button = right_button.clone();
+				window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+					if phase == DispatchPhase::Capture {
+						button.pressed(event.button);
+					}
+				});
+				let button = right_button.clone();
+				window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+					if phase == DispatchPhase::Capture {
+						button.released(event.button);
+					}
+				});
+				let button = right_button.clone();
+				window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+					if phase == DispatchPhase::Capture {
+						button.moved(event.pressed_button);
+					}
+				});
 				window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
 					if phase == DispatchPhase::Capture
-						&& scroll_seeks(&event.modifiers)
+						&& right_button.is_held()
 						&& can_seek(state.read(cx))
 					{
-						seek.update(cx, |slider, cx| slider.wheel(&event.delta, cx));
+						seek.update(cx, |slider, cx| {
+							if event.modifiers.alt {
+								slider.wheel_double(&event.delta, cx);
+							} else {
+								slider.wheel(&event.delta, cx);
+							}
+						});
 						cx.stop_propagation();
 					}
 				});
@@ -3512,7 +3678,7 @@ impl Render for Workspace {
 					v_flex()
 						.relative()
 						.flex_shrink_0()
-						.child(self.render_menu_bar(cx))
+						.child(self.render_menu_bar(window, cx))
 						// At the top, the seek bar sits between the menus and the toolbar.
 						.when(show_seek_bar && at_top, |d| {
 							d.child(self.render_seek_bar(true, cx))
@@ -3555,9 +3721,6 @@ impl Render for Workspace {
 			.on_action(
 				cx.listener(|this, _: &Stop, _, cx| update_state(&this.state, cx, |s| s.stop())),
 			)
-			.on_action(cx.listener(|this, _: &PlayShownPlaylist, _, cx| {
-				update_state(&this.state, cx, |s| s.play_shown_playlist())
-			}))
 			.on_action(
 				cx.listener(|this, _: &NextTrack, _, cx| {
 					update_state(&this.state, cx, |s| s.next())
@@ -3722,7 +3885,8 @@ impl Render for Workspace {
 			)
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
-			.child(self.render_alt_scroll_seek())
+			.child(self.render_right_button_seek())
+			.children(self.track_announcement(cx))
 			.children(contents)
 			.when(full_visualizer, |d| {
 				d.child(self.render_full_visualizer(window, cx))
@@ -3766,9 +3930,37 @@ fn can_seek(s: &AppState) -> bool {
 	s.now.is_some() && s.duration.is_some_and(|d| !d.is_zero())
 }
 
-/// Whether scrolling with these keys held seeks, wherever the mouse is: Alt and nothing else.
-fn scroll_seeks(held: &Modifiers) -> bool {
-	*held == Modifiers::alt()
+/// Remembers whether the right mouse button is held, for seeking with the wheel. The listeners
+/// that update it only borrow it, so the answer sits in a `Cell`, which can be changed anyway.
+#[derive(Default)]
+struct RightButton {
+	held: Cell<bool>,
+}
+
+impl RightButton {
+	fn pressed(&self, button: MouseButton) {
+		if button == MouseButton::Right {
+			self.held.set(true);
+		}
+	}
+
+	fn released(&self, button: MouseButton) {
+		if button == MouseButton::Right {
+			self.held.set(false);
+		}
+	}
+
+	/// The mouse moved with `button` held. If that isn't the right one, its release never reached
+	/// us (the desktop's window menu can take it), so stop waiting for it.
+	fn moved(&self, button: Option<MouseButton>) {
+		if button != Some(MouseButton::Right) {
+			self.held.set(false);
+		}
+	}
+
+	fn is_held(&self) -> bool {
+		self.held.get()
+	}
 }
 
 /// The note shown after Playlist ▸ Remove Duplicate Playlists closed `removed` playlists. It
@@ -3885,14 +4077,25 @@ mod tests {
 	}
 
 	#[test]
-	fn only_alt_on_its_own_makes_scrolling_seek() {
-		assert!(scroll_seeks(&Modifiers::alt()));
-		assert!(!scroll_seeks(&Modifiers::default()));
-		assert!(!scroll_seeks(&Modifiers::shift()));
-		assert!(!scroll_seeks(&Modifiers {
-			shift: true,
-			..Modifiers::alt()
-		}));
+	fn only_the_right_button_makes_scrolling_seek() {
+		let button = RightButton::default();
+		assert!(!button.is_held());
+		button.pressed(MouseButton::Left);
+		assert!(!button.is_held());
+		button.pressed(MouseButton::Right);
+		assert!(button.is_held());
+		button.moved(Some(MouseButton::Right));
+		assert!(button.is_held());
+		button.released(MouseButton::Right);
+		assert!(!button.is_held());
+	}
+
+	#[test]
+	fn a_missed_release_does_not_leave_scrolling_stuck_on_seeking() {
+		let button = RightButton::default();
+		button.pressed(MouseButton::Right);
+		button.moved(None);
+		assert!(!button.is_held());
 	}
 
 	#[test]

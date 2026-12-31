@@ -1,6 +1,6 @@
 //! Left dock, in place of the library: every playlist, one per row, in tab order.
 //!
-//! Click a row to show that playlist; double-click it (or press Enter, F or Shift+F) to show
+//! Click a row to show that playlist; double-click it (or press Enter or F) to show
 //! and play it from where it was paused, with its tab and track scrolled into view.
 //! Drag a row up or down to move the playlist, which moves its tab too. The ✕ at the left of a
 //! row deletes the playlist; Ctrl+Shift+T brings it back, and Ctrl+Z undoes a move.
@@ -12,11 +12,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::actions::{
-	MoveSelectionDown, MoveSelectionUp, PLAYLISTS_CONTEXT, PlaySelected, PlayShownPlaylist,
-	RemoveSelected, SelectDown, SelectUp, ShowFocus,
+	MoveSelectionDown, MoveSelectionUp, PLAYLISTS_CONTEXT, PlaySelected, RemoveSelected,
+	SelectDown, SelectUp, ShowFocus,
 };
 use crate::state::{AppState, Transport};
 use crate::state_update::update_state;
+use crate::ui::a11y::{OnSpokenPress, joined};
 use crate::ui::button::Button;
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{
@@ -25,9 +26,9 @@ use crate::ui::{
 use crate::workspace::dock_heading;
 use gpui::{
 	App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-	Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollStrategy,
-	SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
-	prelude::FluentBuilder, uniform_list,
+	Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role,
+	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+	Window, div, prelude::FluentBuilder, uniform_list,
 };
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -357,6 +358,7 @@ impl PlaylistsPanel {
 		range: std::ops::Range<usize>,
 		cx: &mut Context<Self>,
 	) -> Vec<gpui::AnyElement> {
+		let range_start = range.start;
 		let theme = cx.theme();
 		let (list_active, list_hover, muted, foreground, primary) = (
 			theme.list_active,
@@ -384,7 +386,14 @@ impl PlaylistsPanel {
 		let highlight = self.highlight(cx);
 		let scrolling = self.scrollbar_drag.get();
 		rows.into_iter()
-			.map(|(i, name, tracks)| {
+			.enumerate()
+			.map(|(offset, (i, name, tracks))| {
+				let view = cx.entity();
+				let spoken = joined(&[
+					&name,
+					&format!("{tracks} {}", if tracks == 1 { "track" } else { "tracks" }),
+					if playing == Some(i) { "playing" } else { "" },
+				]);
 				let selected = highlight == Some(i);
 				// The shown playlist stands out in full color, the playing one in the accent.
 				let name_color: Hsla = if playing == Some(i) {
@@ -400,6 +409,13 @@ impl PlaylistsPanel {
 				};
 				h_flex()
 					.id(("playlists-row", i))
+					.role(Role::ListBoxOption)
+					.aria_label(spoken)
+					.aria_selected(selected)
+					.aria_position_in_set(range_start + offset)
+					// The panel keeps the keyboard focus and moves this highlight.
+					.when(selected, |d| d.aria_active_descendant())
+					.on_spoken_press(move |_, cx| view.update(cx, |this, cx| this.show(i, cx)))
 					.w_full()
 					.h(rems_from_px(ROW_HEIGHT))
 					.pr_2()
@@ -475,6 +491,9 @@ impl Render for PlaylistsPanel {
 		let count = self.visible_rows(cx).len();
 
 		v_flex()
+			.id("playlists-panel")
+			.role(Role::Group)
+			.aria_label("Playlists")
 			.size_full()
 			.track_focus(&self.focus)
 			.key_context(PLAYLISTS_CONTEXT)
@@ -491,12 +510,6 @@ impl Render for PlaylistsPanel {
 				cx.listener(|this, _: &MoveSelectionDown, _, cx| this.move_highlighted(1, cx)),
 			)
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
-				if let Some(row) = this.highlight(cx) {
-					this.show_and_play(row, cx);
-				}
-			}))
-			// Shift+F: elsewhere it plays the shown playlist; here, the highlighted one.
-			.on_action(cx.listener(|this, _: &PlayShownPlaylist, _, cx| {
 				if let Some(row) = this.highlight(cx) {
 					this.show_and_play(row, cx);
 				}
@@ -529,6 +542,10 @@ impl Render for PlaylistsPanel {
 					.into_any_element()
 			} else {
 				div()
+					.id("playlists-list")
+					.role(Role::ListBox)
+					.aria_size_of_set(count)
+					.aria_label("Playlists")
 					.relative()
 					.flex_1()
 					.min_h_0()

@@ -17,12 +17,14 @@ use std::rc::Rc;
 
 use gpui::{
 	Action, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
-	IntoElement, NoAction, ParentElement, Pixels, Rems, RenderOnce, SharedString, Stateful,
-	StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px, relative,
-	transparent_black,
+	IntoElement, KeyContext, NoAction, ParentElement, Pixels, Rems, RenderOnce, Role, SharedString,
+	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
+	relative, transparent_black,
 };
 
+use super::a11y::{OnSpokenPress, description, toggled};
 use super::keys::bind;
+use super::menu::binding_text;
 use super::overlay::{FocusNext, FocusPrevious};
 use super::{ActiveTheme, Icon, IconName, Theme, Tooltip, h_flex, rems_from_px};
 
@@ -82,7 +84,8 @@ pub fn keyed_focus(key: impl Into<ElementId>, window: &mut Window, cx: &mut App)
 /// Makes a clickable element that isn't a [`Button`] (a link, an entry in a list) work like
 /// a [`Button::focusable`] one: Tab and W/S stop on it (`focus` must be a tab stop, e.g. from
 /// [`keyed_focus`]), a ring in the accent color shows it has focus, and a click or F, Space
-/// or Enter runs `on_press`. Use it instead of the element's own `on_click`.
+/// or Enter runs `on_press`. Use it instead of the element's own `on_click`. Give the element a
+/// `role` and an `aria_label` first, so that a screen reader can say what it is.
 pub fn pressable(
 	element: Stateful<Div>,
 	focus: &FocusHandle,
@@ -97,6 +100,7 @@ pub fn pressable(
 	};
 	let on_press = Rc::new(on_press);
 	let click = on_press.clone();
+	let reader = on_press.clone();
 	element
 		.key_context(BUTTON_CONTEXT)
 		.track_focus(focus)
@@ -104,6 +108,7 @@ pub fn pressable(
 		.border_1()
 		.border_color(ring)
 		.on_click(move |_, window, cx| click(window, cx))
+		.on_spoken_press(move |window, cx| reader(window, cx))
 		.on_action(move |_: &Press, window, cx| on_press(window, cx))
 }
 
@@ -256,6 +261,9 @@ impl ButtonCustomVariant {
 /// call it.
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// What runs when a screen reader presses a button (see [`Button::on_spoken_press`]).
+type SpokenPress = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// A clickable button with an icon and/or a label.
 #[derive(IntoElement)]
 pub struct Button {
@@ -284,6 +292,18 @@ pub struct Button {
 	focusable: bool,
 	/// Whether the button takes keyboard focus as it is drawn (see [`Button::take_focus`]).
 	take_focus: bool,
+	/// What a screen reader calls the button (see [`Button::spoken_name`]).
+	spoken_name: Option<SharedString>,
+	/// Whether something around the button speaks for it (see [`Button::spoken_by_parent`]).
+	spoken_by_parent: bool,
+	/// On or off, for a button that switches something (see [`Button::toggled`]).
+	toggled: Option<bool>,
+	/// Whether the menu it opens is open; `None` for a button without one.
+	pub(super) expanded: Option<bool>,
+	/// Whether the keyboard is on it (see [`Button::keyboard_here`]).
+	keyboard_here: bool,
+	/// What a screen reader's press runs, if not `on_click` (see [`Button::on_spoken_press`]).
+	on_spoken_press: Option<SpokenPress>,
 	on_click: Option<ClickHandler>,
 }
 
@@ -308,6 +328,12 @@ impl Button {
 			disabled: false,
 			focusable: false,
 			take_focus: false,
+			spoken_name: None,
+			spoken_by_parent: false,
+			toggled: None,
+			expanded: None,
+			keyboard_here: false,
+			on_spoken_press: None,
 			on_click: None,
 		}
 	}
@@ -429,6 +455,105 @@ impl Button {
 		self.take_focus = take;
 		self
 	}
+
+	/// What a screen reader calls the button. Without this it reads the label or, if there is
+	/// none, the tooltip, so only a button with neither (or an unclear one) needs it.
+	pub fn spoken_name(mut self, name: impl Into<SharedString>) -> Self {
+		self.spoken_name = Some(name.into());
+		self
+	}
+
+	/// Leave the button out for screen readers, because the row or frame around it already says
+	/// what it is and can press it. Otherwise it would be read twice.
+	pub fn spoken_by_parent(mut self) -> Self {
+		self.spoken_by_parent = true;
+		self
+	}
+
+	/// Tell a screen reader that the button switches something, and whether that is on.
+	pub fn toggled(mut self, on: bool) -> Self {
+		self.toggled = Some(on);
+		self
+	}
+
+	/// Tell a screen reader that the button opens a menu, and whether that is open.
+	pub fn expanded(mut self, open: bool) -> Self {
+		self.expanded = Some(open);
+		self
+	}
+
+	/// Tell a screen reader that the keyboard is on this button, for a panel that keeps the
+	/// keyboard focus itself and moves its own highlight (the library).
+	pub fn keyboard_here(mut self, here: bool) -> Self {
+		self.keyboard_here = here;
+		self
+	}
+
+	/// Run `handler` when a screen reader presses the button. Only for a button that reacts to
+	/// the mouse going down instead of having an [`Button::on_click`], which works by itself.
+	pub fn on_spoken_press(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+		self.on_spoken_press = Some(Rc::new(handler));
+		self
+	}
+
+	/// What a screen reader calls the menu this button opens. The label comes last, as on a
+	/// drop-down it is often the current choice.
+	pub(super) fn menu_name(&self) -> Option<SharedString> {
+		let name = self.spoken_name.as_ref().or(self.tooltip.as_ref());
+		name.or(self.label.as_ref()).cloned()
+	}
+
+	/// Adds what a screen reader needs to `base`: the button's name, state and shortcut, and a
+	/// way to press it.
+	fn speak(&self, base: Stateful<Div>, window: &Window) -> Stateful<Div> {
+		if self.spoken_by_parent {
+			return base;
+		}
+		let (name, extra) = spoken_text(
+			self.spoken_name.as_ref(),
+			self.label.as_ref(),
+			self.tooltip.as_ref(),
+		);
+		// Looking a shortcut up takes a little work, so only when somebody is listening.
+		let shortcut = self
+			.tooltip_action
+			.as_ref()
+			.filter(|_| window.is_a11y_active())
+			.and_then(|(action, context)| {
+				let context = KeyContext::parse(context).expect("key contexts are valid constants");
+				window.highest_precedence_binding_for_action_in_context(action.as_ref(), context)
+			})
+			.map(|binding| binding_text(&binding));
+		let click = self.on_click.clone().map(|handler| -> SpokenPress {
+			Rc::new(move |window, cx| handler(&ClickEvent::default(), window, cx))
+		});
+		let press = self.on_spoken_press.clone().or(click);
+		let press = press.filter(|_| !self.disabled);
+		base.role(Role::Button)
+			.when_some(name, |b, name| b.aria_label(name))
+			.when_some(description(extra, self.disabled), |b, text| {
+				b.aria_description(text)
+			})
+			.when_some(shortcut, |b, keys| b.aria_keyshortcuts(keys))
+			.when_some(self.toggled, |b, on| b.aria_toggled(toggled(on)))
+			.when_some(self.expanded, |b, open| b.aria_expanded(open))
+			.when(self.keyboard_here, |b| b.aria_active_descendant())
+			.when_some(press, |b, handler| {
+				b.on_spoken_press(move |window, cx| handler(window, cx))
+			})
+	}
+}
+
+/// What a screen reader says for a button: its name, and anything the tooltip adds to that.
+fn spoken_text(
+	spoken_name: Option<&SharedString>,
+	label: Option<&SharedString>,
+	tooltip: Option<&SharedString>,
+) -> (Option<SharedString>, Option<SharedString>) {
+	match spoken_name.or(label) {
+		Some(name) => (Some(name.clone()), tooltip.cloned()),
+		None => (tooltip.cloned(), None),
+	}
 }
 
 /// Gives the button GPUI's mouse-event methods (`on_mouse_down`, `on_hover`, ...), by
@@ -440,7 +565,9 @@ impl InteractiveElement for Button {
 }
 
 impl RenderOnce for Button {
-	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+	fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+		let base = std::mem::replace(&mut self.base, div().id(self.id.clone()));
+		let base = self.speak(base, window);
 		let mut colors = self.variant.colors(cx.theme());
 		if let Some(color) = self.label_color {
 			colors.fg = color;
@@ -468,8 +595,7 @@ impl RenderOnce for Button {
 		let press = self.on_click.clone().filter(|_| interactive);
 		let tooltip_action = self.tooltip_action;
 
-		self.base
-			.flex()
+		base.flex()
 			.flex_shrink_0()
 			.items_center()
 			.justify_center()
@@ -572,6 +698,24 @@ mod tests {
 		assert_eq!(
 			Variant::Custom(with_hover).colors(&test_theme()).hover_fg,
 			grey
+		);
+	}
+
+	#[test]
+	fn a_button_is_called_by_its_label_or_else_its_tooltip() {
+		let (label, tooltip) = (SharedString::from("Reset"), SharedString::from("Back to 0"));
+		assert_eq!(
+			spoken_text(None, Some(&label), Some(&tooltip)),
+			(Some(label.clone()), Some(tooltip.clone()))
+		);
+		assert_eq!(
+			spoken_text(None, None, Some(&tooltip)),
+			(Some(tooltip.clone()), None)
+		);
+		let name = SharedString::from("Pause");
+		assert_eq!(
+			spoken_text(Some(&name), None, Some(&tooltip)),
+			(Some(name.clone()), Some(tooltip))
 		);
 	}
 

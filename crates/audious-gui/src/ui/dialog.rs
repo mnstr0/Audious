@@ -22,6 +22,8 @@ pub struct Dialog {
 	pub(super) title: Option<SharedString>,
 	/// A short aside shown in italics after the title, e.g. how to say it.
 	pub(super) title_note: Option<SharedString>,
+	/// What a screen reader reads out after the title when the dialog opens.
+	pub(super) spoken_text: Option<SharedString>,
 	pub(super) width: Option<Pixels>,
 	pub(super) max_width: Option<Pixels>,
 	pub(super) children: Vec<AnyElement>,
@@ -51,6 +53,14 @@ impl Dialog {
 	/// A short aside shown in smaller, muted italics to the right of the title.
 	pub fn title_note(mut self, note: impl Into<SharedString>) -> Self {
 		self.title_note = Some(note.into());
+		self
+	}
+
+	/// What a screen reader reads out after the title when the dialog opens. For a dialog that
+	/// asks something: the explanation shown above its buttons. Without it, only the question
+	/// in the title is read.
+	pub fn spoken_text(mut self, text: impl Into<SharedString>) -> Self {
+		self.spoken_text = Some(text.into());
 		self
 	}
 

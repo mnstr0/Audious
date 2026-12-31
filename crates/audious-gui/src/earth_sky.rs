@@ -16,26 +16,31 @@
 //! [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the Earth turns under them,
 //! each giving its true share of light in its real color, from how hot it is.
 //!
-//! **The planets** the eye can see, Mercury, Venus, Mars, Jupiter and Saturn, are drawn like
-//! stars, in their real places among them (see [`crate::earth_planets`]).
+//! **The planets** the eye can see, Mercury, Venus, Mars, Jupiter, Saturn and Uranus, are
+//! drawn like stars, in their real places among them (see [`crate::earth_planets`]). The
+//! brightest have a soft glow too (see [`planet_glow`]).
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui::{Bounds, BoxShadow, Corners, Hsla, Pixels, Point, Window, fill, hsla, point, px, size};
+use gpui::{
+	Bounds, BoxShadow, Corners, Hsla, Pixels, Point, Rgba, Window, fill, hsla, point, px, size,
+};
 
 use crate::earth::EarthColors;
+use crate::earth_air::{AIR_HEIGHT, left_past_edge};
 use crate::earth_eclipse::{covered_by_earth, moon_at, near_earths_shadow};
 use crate::earth_globe::{
 	Camera, Vector, cross, degrees, dot, fill_path, length, limb_point, normalised, plus,
 	project_far, scaled, squashed, stretched_unit, surface,
 };
+use crate::earth_maps::Rgb;
 use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS, MOON_FACE_REACH};
 use crate::earth_moon_path::moon_on_path;
 use crate::earth_planets::{Planet, planets_at};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
-use crate::valleys::smoothstep;
+use crate::valleys::{lerp, smoothstep};
 
 /// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
 /// away to nothing. Only stars brighter than [`STAR_FULL`] are drawn bigger (see
@@ -49,11 +54,21 @@ const STAR_SIZE: f32 = 1.4;
 const STAR_FULL: f32 = 1.0;
 
 /// The biggest dot (pixels) drawn at its true share of light, about the size of the brightest
-/// star's, and how fast bigger ones grow past it (1 would be in full). Venus gives 20 times the
-/// light of the brightest star, and would be a plain disc instead of a point of light (see
-/// [`planet_look`]).
+/// star's, and how fast bigger ones grow past it (1 would be in full). Venus gives up to 20 times
+/// the light of the brightest star, and as a dot alone would be a plain disc instead of a point of
+/// light (see [`planet_look`]). The light its dot leaves out is in its glow (see
+/// [`planet_glow`]).
 const PLANET_TRUE_SIZE: f32 = 4.3;
 const PLANET_GROWTH: f32 = 0.2;
+/// How opaque a planet's glow is, before its blur thins it out.
+const PLANET_GLOW: f32 = 0.8;
+/// How far a planet's glow is blurred, as a share of its width.
+const PLANET_BLUR: f32 = 0.25;
+/// How much light a fully opaque glow blurred like that gives in all, as a share of a plain
+/// square as wide as it is, and how opaque its middle is. Both come from adding up GPUI's blur
+/// (`blurred_rounded_rect` in its shaders) as a screen shows it (see [`SCREEN_GAMMA`]).
+const GLOW_LIGHT: f32 = 0.357;
+const GLOW_MIDDLE: f32 = 0.827;
 /// How far from the sun (degrees) a planet starts to come out of its glare, and is clear of it.
 const PLANET_CLEAR: (f32, f32) = (4.0, 12.0);
 
@@ -339,7 +354,7 @@ pub struct Sky {
 	pub moon_axes: MoonAxes,
 	/// Where the stars and planets are over the globe.
 	pub stars: StarAxes,
-	pub planets: [Planet; 5],
+	pub planets: [Planet; 6],
 }
 
 /// The time by the system clock: seconds after 1 January 1970, UTC (or 0 without a working
@@ -525,10 +540,17 @@ fn hidden_by_globe(camera: Camera, direction: Vector, reach: f32) -> bool {
 	camera.clearance(direction) + 1.2 * reach / camera.focal * distance < 1.0
 }
 
+/// How much of each color of the light from far away in `direction` gets to the `camera`, as a
+/// screen shows it. By the globe's edge it has to come through the air, which dims and reddens it.
+fn left_by_air(camera: Camera, direction: Vector) -> Rgb {
+	let above = (camera.clearance(direction) - 1.0) / AIR_HEIGHT;
+	left_past_edge(above).map(|left| left.powf(1.0 / SCREEN_GAMMA))
+}
+
 /// Paint the real stars, in their places over the globe going by `axes`,
 /// in their real colors, more or less bright with the camera's `exposure`. They are painted
 /// before the globe, which covers the ones behind it. Stars outside the picture (`bounds`) are
-/// skipped.
+/// skipped. By the globe's edge the air dims them.
 ///
 /// They are paths, not quads with round corners: GPUI moves a quad's edges to whole pixels,
 /// which makes dots this small blocky and jumpy. Each has a color of its own, so each is a
@@ -558,7 +580,8 @@ pub fn paint_stars(
 	}
 }
 
-/// Paint the planets of `sky` among the stars, just like [`paint_stars`].
+/// Paint the planets of `sky` among the stars, just like [`paint_stars`], with a glow round the
+/// brightest (see [`planet_glow`]).
 pub fn paint_planets(
 	bounds: Bounds<Pixels>,
 	camera: Camera,
@@ -570,8 +593,19 @@ pub fn paint_planets(
 	for planet in sky.planets {
 		let direction = sky.stars.place(planet.direction);
 		let clear = clear_of_glare(direction, sky.sun, sun_shows(camera, sky.sun));
-		let look = planet_look(star_light(planet.magnitude) * exposure * clear);
+		let light = star_light(planet.magnitude) * exposure * clear;
+		let look = planet_look(light);
 		let color = colors.star(star_color(planet.color_index));
+		let width = planet_glow(light);
+		if width > 0.0
+			&& let Some((x, y)) = star_place(bounds.dilate(px(width)), camera, direction, look.0)
+		{
+			let [_, left, _] = left_by_air(camera, direction);
+			let color = color.opacity(PLANET_GLOW * left);
+			window.paint_layer(|window| {
+				blurred_dot(window, x, y, width, PLANET_BLUR * width, color);
+			});
+		}
 		paint_star(bounds, camera, direction, look, color, window);
 	}
 }
@@ -592,8 +626,38 @@ fn planet_look(light: f32) -> (f32, f32) {
 	(diameter * extra.powf(PLANET_GROWTH - 1.0), alpha)
 }
 
-/// Paint the dot of a star or planet in `direction`, `look` (diameter and opacity) big and bright,
+/// How wide the glow round a planet giving `light` is (pixels), or 0 if it has none: just wide
+/// enough to hold the light that its dot (see [`planet_look`]) is too small to show.
+///
+/// Eyes and cameras do the same: something very bright but tiny looks like a point in a glow.
+fn planet_glow(light: f32) -> f32 {
+	let dot = (planet_look(light).0 / STAR_SIZE).powi(2);
+	if light <= dot * 1.001 {
+		return 0.0;
+	}
+	// The dot covers the middle of the glow, whose light there is lost.
+	let covered = dot * (PLANET_GLOW * GLOW_MIDDLE).powf(SCREEN_GAMMA);
+	let missing = light - dot + covered;
+	// Light is counted in plain stars' dots, which are round.
+	let dot_area = std::f32::consts::FRAC_PI_4 * STAR_SIZE * STAR_SIZE;
+	(missing * dot_area / (GLOW_LIGHT * PLANET_GLOW.powf(SCREEN_GAMMA))).sqrt()
+}
+
+/// Where on the screen the dot, `diameter` pixels wide, of a star or planet in `direction` is,
 /// unless it is outside the picture (`bounds`) or behind the globe.
+fn star_place(
+	bounds: Bounds<Pixels>,
+	camera: Camera,
+	direction: Vector,
+	diameter: f32,
+) -> Option<(f32, f32)> {
+	let (x, y) = project_far(camera, direction)?;
+	let in_picture = bounds.dilate(px(diameter)).contains(&point(px(x), px(y)));
+	(in_picture && !hidden_by_globe(camera, direction, diameter)).then_some((x, y))
+}
+
+/// Paint the dot of a star or planet in `direction`, `look` (diameter and opacity) big and bright,
+/// dimmed by the air, unless it is outside the picture (`bounds`) or behind the globe.
 fn paint_star(
 	bounds: Bounds<Pixels>,
 	camera: Camera,
@@ -602,16 +666,14 @@ fn paint_star(
 	color: Hsla,
 	window: &mut Window,
 ) {
-	let Some((x, y)) = project_far(camera, direction) else {
+	let (diameter, alpha) = look;
+	let Some((x, y)) = star_place(bounds, camera, direction, diameter) else {
 		return;
 	};
-	let (diameter, alpha) = look;
-	let in_picture = bounds.dilate(px(diameter)).contains(&point(px(x), px(y)));
-	if !in_picture || hidden_by_globe(camera, direction, diameter) {
-		return;
-	}
+	// A dot this small shows no color of its own by the edge, so only its brightness changes.
+	let [_, left, _] = left_by_air(camera, direction);
 	if let Some(path) = fill_path(&[&dot_outline(x, y, diameter)]) {
-		window.paint_path(path, color.opacity(alpha));
+		window.paint_path(path, color.opacity(alpha * left));
 	}
 }
 
@@ -620,7 +682,8 @@ fn paint_star(
 /// Moon's north is in the picture. It is made of square tiles about one screen pixel wide, each
 /// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
 /// ball's roundness all come from the light, and the night side keeps a faint earthshine. In a
-/// lunar eclipse the Earth's shadow creeps over it and turns it copper (see [`copper`]).
+/// lunar eclipse the Earth's shadow creeps over it and turns it copper (see [`copper`]). As it sets
+/// behind the globe's edge, the air dims and reddens it from below.
 ///
 /// The tiles stick out past the Moon's edge. A ring of plain space over them then cuts out a
 /// clean circle.
@@ -677,6 +740,9 @@ pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Wi
 			} else {
 				mix(space, ground, albedo * light)
 			};
+			let middle = corner(seen_e, seen_n);
+			let seen_at = camera.true_ray(middle.x.into(), middle.y.into());
+			let color = dimmed(color, space, left_by_air(camera, seen_at));
 			// Each tile reaches one further right and down, under the tiles painted after it, so
 			// that no space shows through the seams.
 			let (left, right) = (e - half, e + 3.0 * half);
@@ -700,6 +766,18 @@ pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Wi
 	if let Some(ring) = fill_path(&[&around, &edge]) {
 		window.paint_path(ring, space);
 	}
+}
+
+/// `color` once only a share `left` of its red, green and blue gets through the air in front of
+/// `space`.
+fn dimmed(color: Hsla, space: Hsla, left: Rgb) -> Hsla {
+	let (seen, behind) = (color.to_rgb(), space.to_rgb());
+	Hsla::from(Rgba {
+		r: lerp(behind.r, seen.r, left[0]),
+		g: lerp(behind.g, seen.g, left[1]),
+		b: lerp(behind.b, seen.b, left[2]),
+		a: color.a,
+	})
 }
 
 /// The color of the Moon in the Earth's shadow, whatever the theme: only the red part of sunlight
@@ -828,13 +906,19 @@ pub fn paint_flash(camera: Camera, sun: Vector, colors: EarthColors, window: &mu
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
 pub fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
+	blurred_dot(window, x, y, diameter, diameter / 2.0, color);
+}
+
+/// Paint a round dot `diameter` pixels across centred on `(x, y)`, its edge blurred over `blur`
+/// pixels.
+fn blurred_dot(window: &mut Window, x: f32, y: f32, diameter: f32, blur: f32, color: Hsla) {
 	window.paint_drop_shadows(
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
 			color,
 			offset: point(px(0.0), px(0.0)),
-			blur_radius: px(diameter / 2.0),
+			blur_radius: px(blur),
 			spread_radius: px(0.0),
 			inset: false,
 		}],
@@ -1297,6 +1381,28 @@ mod tests {
 	}
 
 	#[test]
+	fn a_planets_dot_and_glow_together_give_its_true_light() {
+		// Up to the brightest star, the dot shows it all.
+		for magnitude in [5.7, 1.0, -1.4] {
+			assert_eq!(planet_glow(star_light(magnitude)), 0.0, "{magnitude}");
+		}
+		let dot_area = std::f32::consts::FRAC_PI_4 * STAR_SIZE * STAR_SIZE;
+		for magnitude in [-2.4, -2.9, -3.9, -4.7] {
+			let light = star_light(magnitude);
+			let (diameter, _) = planet_look(light);
+			let width = planet_glow(light);
+			// What the screen shows, `GLOW_LIGHT` being what the glow gives in all. The dot
+			// replaces the glow under it.
+			let dot = (diameter / STAR_SIZE).powi(2);
+			let glow = GLOW_LIGHT * width * width * PLANET_GLOW.powf(SCREEN_GAMMA) / dot_area;
+			let under = dot * (PLANET_GLOW * GLOW_MIDDLE).powf(SCREEN_GAMMA);
+			let shown = dot + glow - under;
+			assert!((shown / light - 1.0).abs() < 0.01, "{magnitude}: {shown}");
+			assert!(width > diameter, "{magnitude}: {width}");
+		}
+	}
+
+	#[test]
 	fn planets_are_lost_in_the_suns_glare_unless_the_earth_hides_it() {
 		let sun = surface(0.0, 0.0);
 		let beside = |degrees: f32| surface(degrees.to_radians(), 0.0);
@@ -1356,6 +1462,21 @@ mod tests {
 		assert!(hidden_by_globe(c, c.forward, reach));
 		assert!(moon_on_screen(c, beside_edge(c, 0.0), 60.0).is_some());
 		assert!(moon_on_screen(c, c.forward, 60.0).is_none());
+	}
+
+	#[test]
+	fn the_air_dims_what_is_right_by_the_globes_edge_and_nothing_else() {
+		let c = camera_at(0.0);
+		let left = |past: f32| left_by_air(c, beside_edge(c, past));
+		assert!(left(0.0).iter().all(|left| *left < 0.4));
+		assert!(left(0.1).iter().all(|left| *left > 0.99));
+		// Away from the Earth there is no air at all.
+		let away = left_by_air(c, scaled(c.forward, -1.0));
+		assert!(away.iter().all(|left| *left > 0.99));
+		// The Moon turns orange there, and what is left of it goes over into space.
+		let (moon, space) = (EarthColors::Natural.moon(), EarthColors::Natural.space());
+		let low = dimmed(moon, space, left(0.005)).to_rgb();
+		assert!(low.r > low.g && low.g > low.b, "{low:?}");
 	}
 
 	#[test]

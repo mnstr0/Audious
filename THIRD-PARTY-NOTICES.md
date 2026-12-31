@@ -6,7 +6,8 @@ built with, work from the projects below, each under its own licence. This file 
 taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
 visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit,
 ESA's Hipparcos Catalogue and JPL's planet positions), the crates patched in `vendor/`,
-libopus (built into the macOS and Windows programs), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
+libopus (built into the macOS and Windows programs), the parts of AccessKit that come from
+Chromium, and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
 (run it after changing dependencies). Include both files when handing out a build.
@@ -139,6 +140,45 @@ limitations under the License.
 ```
 
 The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
+
+## AccessKit (parts from Chromium)
+
+[AccessKit](https://github.com/AccessKit/accesskit) passes what is on screen on to screen
+readers. GPUI is built on it, and Audious also uses it directly. AccessKit itself is by the
+AccessKit contributors, under the MIT licence or Apache-2.0 (see
+[`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md)). Significant parts of it are derived from
+Chromium, under the BSD-3-Clause licence below. A copy is in
+`crates/audious-gui/assets/licences/LICENSE-accesskit-chromium`. Used unmodified.
+
+```
+Copyright 2015 The Chromium Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## libopus (built into the macOS and Windows programs)
 
@@ -331,8 +371,7 @@ written from scratch, so no licence terms apply. They are listed for credit:
 - Lines, Ribbons, Valleys and Earth visualizers (`lines.rs`, `silk.rs`, `valleys.rs`,
   `valleys_scenes.rs`, `earth.rs` and the files it uses, such as `earth_light.rs` and
   `earth_shots.rs`), with their Theme and Dynamic versions, New Lines
-  (`new_lines.rs`), Canyons (`canyons.rs` and the files beside it) and New Earth
-  (`new_earth.rs` and the files beside it): inspired by the music visualizers and the menu's
+  (`new_lines.rs`) and Canyons (`canyons.rs` and the files beside it): inspired by the music visualizers and the menu's
   background wave in the PlayStation 3 system software by Sony. Valleys has 57 scenes because the PlayStation 3's has 57 presets; only that
   number is the same, and every scene is made up. None of Sony's code, shaders, settings
   values or images are used; every scene, number and color is Audious's own. PlayStation is a
@@ -465,8 +504,8 @@ affiliated with or endorsed by ESA.
 
 ## Planet positions and brightness (NASA/JPL; Mallama and Hilton)
 
-`earth_planets.rs` works out where Mercury, Venus, Mars, Jupiter and Saturn are in the Earth
-visualizers' sky, and how bright they look, with formulas and figures from:
+`earth_planets.rs` works out where Mercury, Venus, Mars, Jupiter, Saturn and Uranus are in the
+Earth visualizers' sky, and how bright they look, with formulas and figures from:
 
 > E. M. Standish and J. G. Williams, 1992: *Approximate Positions of the Planets*, published
 > by the Solar System Dynamics group, Jet Propulsion Laboratory, California Institute of
@@ -482,5 +521,5 @@ The tests compare the results with positions and magnitudes from JPL's
 Neither source states a licence for its formulas and figures. Only those are used: the code is
 our own, and no text, code or images were copied. They are credited here as a courtesy and so
 that they can be checked. Changes made: the finer effects in the brightness formulas (such as
-Mars's turning) are left out. Audious is not affiliated with or endorsed by NASA, JPL, Caltech
+Mars's turning and Uranus's lean) are left out. Audious is not affiliated with or endorsed by NASA, JPL, Caltech
 or the authors.

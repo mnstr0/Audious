@@ -7,7 +7,9 @@ use std::fmt;
 
 use crate::display::rate;
 use crate::format::{StreamSpec, downmixes_to_stereo};
-use crate::output::{ASSUMED_SOURCE_BITS, DeviceCheck, OutputFormat, PIPELINE_BITS, format_bits};
+use crate::output::{
+	ASSUMED_SOURCE_BITS, DeviceCheck, OutputFormat, PIPELINE_BITS, SampleFormat, format_bits,
+};
 
 /// Everything the player does (or doesn't do) to one track's samples on their way to the device.
 ///
@@ -21,6 +23,9 @@ pub struct SignalPath {
 	/// The file is DSD, which the player converts to PCM, so the device never gets the original.
 	/// `new` sets it to `false`; the engine fills it in.
 	pub dsd_source: bool,
+	/// Part of the file couldn't be read and was left out (see [`crate::Decoder::is_damaged`]).
+	/// `new` sets it to `false`; the engine fills it in.
+	pub damaged: bool,
 	/// `Some((from, to))` in Hz when the device can't run at the file's sample rate.
 	pub resampling: Option<(u32, u32)>,
 	/// `Some((from, to))` in bits when the output holds fewer bits than the file has.
@@ -34,6 +39,10 @@ pub struct SignalPath {
 	/// ReplayGain is changing this track's loudness, so every sample is multiplied. `new` sets
 	/// it to `false`; the engine fills it in, since only it knows the ReplayGain settings.
 	pub replay_gain: bool,
+	/// Skip silence is on, so the quiet start and end of the track may be left out. What does play
+	/// is untouched, so this doesn't count as a change and isn't in the label; the GUI lists it in
+	/// the audio details. `new` sets it to `false`; the engine fills it in.
+	pub skip_silence: bool,
 	/// The equalizer is changing the sound, so every sample is filtered. `new` sets it to
 	/// `false`; the engine fills it in, since only it knows the equalizer settings.
 	pub equalizer: bool,
@@ -77,11 +86,17 @@ impl SignalPath {
 	) -> Self {
 		// Samples travel as `f32` and are then converted to the device format, so the narrower
 		// of the two limits what survives.
-		let kept_bits = PIPELINE_BITS.min(format_bits(output.sample_format));
+		// The exception is a 32-bit float file on a float output: it is `f32` all the way.
+		let kept_bits = if source.float && output.sample_format == SampleFormat::F32 {
+			32
+		} else {
+			PIPELINE_BITS.min(format_bits(output.sample_format))
+		};
 		let source_bits = source.bits_per_sample.unwrap_or(ASSUMED_SOURCE_BITS);
 		Self {
 			lossy_source: !lossless,
 			dsd_source: false,
+			damaged: false,
 			resampling: (source.sample_rate != output.sample_rate)
 				.then_some((source.sample_rate, output.sample_rate)),
 			// A lossy decoder produces floating-point samples: there is no bit depth to lose.
@@ -92,6 +107,7 @@ impl SignalPath {
 				.then_some((source.channels, output.channels)),
 			volume_scaled: volume != 1.0,
 			replay_gain: false,
+			skip_silence: false,
 			equalizer: false,
 			extra_stereo: false,
 			mono: false,
@@ -106,9 +122,11 @@ impl SignalPath {
 
 	/// True if the player itself changes nothing: the decoded samples are handed to the output
 	/// exactly as they came out of the decoder, and the sound card wasn't found running with
-	/// other settings than the ones asked for.
+	/// other settings than the ones asked for. Skip silence may leave out the quiet ends of the
+	/// track, but every sample that plays is still untouched, so it doesn't count.
 	pub fn is_unaltered(&self) -> bool {
 		!self.dsd_source
+			&& !self.damaged
 			&& self.resampling.is_none()
 			&& self.reduced_precision.is_none()
 			&& self.dropped_channels.is_none()
@@ -204,6 +222,8 @@ impl SignalPath {
 	fn base_label(&self) -> String {
 		if self.device == DeviceCheck::Mismatch {
 			"device mismatch".into()
+		} else if self.damaged {
+			"damaged file".into()
 		} else if let Some((from, to)) = self.resampling {
 			format!("resampling {} → {}", rate(from), rate(to))
 		} else if self.reduced_precision.is_some() {
@@ -263,13 +283,13 @@ const LOSSLESS_TO_SHARED: &str = if cfg!(target_os = "macos") {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::output::SampleFormat;
 
 	fn source(sample_rate: u32, channels: u16, bits: Option<u32>) -> StreamSpec {
 		StreamSpec {
 			sample_rate,
 			channels,
 			bits_per_sample: bits,
+			float: false,
 		}
 	}
 
@@ -624,6 +644,16 @@ mod tests {
 		}
 	}
 
+	/// Skip silence only leaves out the quiet ends: the samples that play are untouched.
+	#[test]
+	fn skip_silence_is_still_bit_perfect() {
+		let mut path = exclusive_path(16, 2, SampleFormat::I32, 2);
+		path.skip_silence = true;
+		assert!(path.is_unaltered());
+		assert!(path.is_bit_perfect());
+		assert_eq!(path.to_string(), "bit-perfect");
+	}
+
 	#[test]
 	fn crossfade_is_not_bit_perfect() {
 		let out = output(44_100, 2, SampleFormat::I32);
@@ -687,6 +717,26 @@ mod tests {
 		assert_eq!(path.reduced_precision, Some((24, 16)));
 	}
 
+	/// Float samples have finer steps and higher peaks than a sound card's whole numbers can hold.
+	#[test]
+	fn float_files_are_only_untouched_on_a_float_output() {
+		let float = |bits| StreamSpec {
+			float: true,
+			..source(44_100, 2, Some(bits))
+		};
+		for format in [SampleFormat::I32, SampleFormat::I24, SampleFormat::I16] {
+			let out = output(44_100, 2, format);
+			let path = SignalPath::new(&float(32), true, &out, 1.0, true);
+			assert!(!path.is_bit_perfect(), "{format}");
+			assert_eq!(path.to_string(), "reduced precision", "{format}");
+		}
+		let shared = output(44_100, 2, SampleFormat::F32);
+		let path = SignalPath::new(&float(32), true, &shared, 1.0, false);
+		assert_eq!(path.to_string(), LOSSLESS_TO_SHARED);
+		// 64-bit floats are cut to 32 bits on the way, whatever the output.
+		assert!(!SignalPath::new(&float(64), true, &shared, 1.0, false).is_unaltered());
+	}
+
 	/// The kernel's report on the card's real settings feeds into the verdict.
 	#[test]
 	fn device_check_can_confirm_or_veto() {
@@ -704,6 +754,16 @@ mod tests {
 		assert!(!mismatch.is_bit_perfect());
 		assert!(!mismatch.is_unaltered());
 		assert_eq!(mismatch.to_string(), "device mismatch");
+	}
+
+	#[test]
+	fn a_damaged_file_is_not_bit_perfect() {
+		let mut path = exclusive_path(16, 2, SampleFormat::I32, 2);
+		assert!(path.is_bit_perfect());
+		path.damaged = true;
+		assert!(!path.is_bit_perfect());
+		assert!(!path.is_unaltered());
+		assert_eq!(path.to_string(), "damaged file");
 	}
 
 	#[test]

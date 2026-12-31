@@ -13,6 +13,7 @@ use crate::sound_server::exclusive_output_supported;
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
+use crate::ui::a11y::toggled;
 use crate::ui::button::{Button, button_row, pressable};
 use crate::ui::notification::Notification;
 use crate::ui::overlay::CloseDialog;
@@ -24,9 +25,9 @@ use crate::ui::{ActiveTheme, Corners, Icon, Swatches, h_flex, v_flex};
 use crate::ui::{rems_from_px, scaled_px};
 use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
-	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, SharedString,
-	Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
-	px,
+	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Role, ScrollHandle,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
+	prelude::FluentBuilder, px, text,
 };
 
 use crate::about_dialog;
@@ -365,6 +366,7 @@ fn retro_interface_item(ctx: &Ctx) -> SettingItem {
 /// The row of swatches that draws the retro interface in one color instead of the theme's.
 fn retro_ink_item(ctx: &Ctx) -> SettingItem {
 	let (read, select, step) = (ctx.state.clone(), ctx.clone(), ctx.clone());
+	let spoken = ctx.state.clone();
 	SettingItem::new(
 		"Color",
 		SettingField::render(move |_, cx| {
@@ -385,6 +387,10 @@ fn retro_ink_item(ctx: &Ctx) -> SettingItem {
 		}),
 	)
 	.description("One color on black. To use a theme's colors instead, choose a theme above.")
+	.spoken_value(move |cx| match spoken.read(cx).settings.retro_ink {
+		Some(ink) => ink.label().into(),
+		None => "The theme's colors".into(),
+	})
 	// Left and Right pick the previous or next color when the row has keyboard focus.
 	.on_step(move |forward, cx| {
 		change_retro(&step, cx, |settings| {
@@ -446,6 +452,7 @@ fn change_retro(ctx: &Ctx, cx: &mut App, change: impl FnOnce(&mut AppSettings)) 
 /// has a ring.
 fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 	let (read, step) = (ctx.state.clone(), ctx.state.clone());
+	let spoken = ctx.state.clone();
 	SettingItem::new(
 		"Magnification",
 		SettingField::render(move |_, cx| {
@@ -460,6 +467,7 @@ fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 						.outline()
 						.small()
 						.selected(scale == current)
+						.toggled(scale == current)
 						.when(scale == 1.0, |b| b.tooltip("Normal size"))
 						.on_click(move |_, _, cx| {
 							update_state(&state, cx, |s| {
@@ -472,6 +480,7 @@ fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Makes text, buttons and lists bigger, for high-resolution screens or easier reading.",
 	)
+	.spoken_value(move |cx| ui_scale_label(spoken.read(cx).settings.ui_scale()).into())
 	// Left and Right pick the next smaller or bigger size when the row has keyboard focus.
 	.on_step(move |bigger, cx| {
 		update_state(&step, cx, |s| {
@@ -580,6 +589,13 @@ fn theme_row(
 	let name = choice.name.clone();
 	let row = h_flex()
 		.id(("theme-row", index))
+		.role(Role::RadioButton)
+		.aria_label(format!(
+			"{}, {}",
+			choice.name,
+			if choice.dark { "dark" } else { "light" }
+		))
+		.aria_toggled(toggled(picked))
 		.w_full()
 		.gap_2()
 		.px_2()
@@ -768,6 +784,7 @@ fn corner_label(corner: ScreenCorner) -> &'static str {
 /// that opens the desktop's color picker.
 fn blur_scope_color_item(ctx: &Ctx) -> SettingItem {
 	let (read, step) = (ctx.state.clone(), ctx.state.clone());
+	let spoken = ctx.state.clone();
 	SettingItem::new(
 		"Color",
 		SettingField::render(move |_, cx| {
@@ -801,6 +818,7 @@ fn blur_scope_color_item(ctx: &Ctx) -> SettingItem {
 		}),
 	)
 	.description("The waveform's color. The background is always black.")
+	.spoken_value(move |cx| spoken.read(cx).settings.blur_scope_color.label().into())
 	// Left and Right pick the previous or next color when the row has keyboard focus.
 	.on_step(move |forward, cx| {
 		update_state(&step, cx, |s| s.settings.step_blur_scope_color(forward))
@@ -887,6 +905,11 @@ fn customize_playlist_page(ctx: &Ctx) -> SettingPage {
 		)
 		.group(
 			SettingGroup::new()
+				.title("Playing track")
+				.item(row_progress_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
 				.title("Tabs")
 				.item(playlist_tabs_item(ctx)),
 		)
@@ -921,6 +944,22 @@ fn position_column_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"The # column with each track's place in the playlist, and the play or pause icon on \
 		 the playing track.",
+	)
+}
+
+/// The switch that turns the playing row's fill on or off.
+fn row_progress_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Show progress in the playing row",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.show_row_progress,
+			move |on, cx| update_state(&write, cx, |s| s.settings.show_row_progress = on),
+		),
+	)
+	.description(
+		"Fill the playing track's row as it plays, in step with the seek bar. A playlist you \
+		 left partway through a track shows where it will carry on.",
 	)
 }
 
@@ -1424,8 +1463,14 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 	window.open_dialog(cx, move |dialog, window, cx| {
 		let (confirm, cancel, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
 		let card_name = card.clone();
+		let warning = format!(
+			"Whenever exclusive mode is on, {card} will play at full level and the volume slider \
+			 won't turn it down. Turn your amplifier down before you continue."
+		);
+		let note = "Mute still works. You can turn this off again in Settings.";
 		dialog
 			.title("Fix the volume at 100%?")
+			.spoken_text(format!("{warning} {note}"))
 			.w(scaled_px(460., window))
 			.child(
 				v_flex()
@@ -1435,16 +1480,13 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 					.on_action(move |_: &CloseDialog, window, cx| {
 						return_to_settings(&escape, AUDIO_PAGE, Refocus::FixedVolume, window, cx)
 					})
-					.child(div().text_sm().child(format!(
-						"Whenever exclusive mode is on, {card} will play at full level and the \
-						 volume slider won't turn it down. Turn your amplifier down before you \
-						 continue."
-					)))
+					// `text!` makes text a screen reader can also move to and read by itself.
+					.child(div().text_sm().child(text!(warning)))
 					.child(
 						div()
 							.text_sm()
 							.text_color(cx.theme().muted_foreground)
-							.child("Mute still works. You can turn this off again in Settings."),
+							.child(text!(note)),
 					)
 					.child(
 						button_row()
@@ -1765,8 +1807,13 @@ fn confirm_replaygain_rescan_later(ctx: &Ctx, cx: &mut App) {
 fn confirm_replaygain_rescan(ctx: Ctx, window: &mut Window, cx: &mut App) {
 	window.open_dialog(cx, move |dialog, window, cx| {
 		let (yes, no, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
+		let explanation = "Every track already has ReplayGain values. Rescanning throws away the \
+			values measured by earlier scans and measures every track without ReplayGain tags again.";
+		let note = "If you stop the rescan part-way, tracks it hasn't reached yet play without \
+			ReplayGain until you scan again. Your music files are not changed.";
 		dialog
 			.title("Rescan ReplayGain?")
+			.spoken_text(format!("{explanation} {note}"))
 			.w(scaled_px(460., window))
 			.child(
 				v_flex()
@@ -1781,20 +1828,12 @@ fn confirm_replaygain_rescan(ctx: Ctx, window: &mut Window, cx: &mut App) {
 							cx,
 						)
 					})
-					.child(div().text_sm().child(
-						"Every track already has ReplayGain values. Rescanning throws away the \
-					 values measured by earlier scans and measures every track without \
-					 ReplayGain tags again.",
-					))
+					.child(div().text_sm().child(text!(explanation)))
 					.child(
 						div()
 							.text_sm()
 							.text_color(cx.theme().muted_foreground)
-							.child(
-								"If you stop the rescan part-way, tracks it hasn't reached yet play \
-							 without ReplayGain until you scan again. Your music files are not \
-							 changed.",
-							),
+							.child(text!(note)),
 					)
 					.child(
 						button_row()
@@ -1881,6 +1920,7 @@ fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 						.ghost()
 						.xsmall()
 						.tooltip("Remove this folder from the library")
+						.spoken_name(format!("Remove {}", folder.display()))
 						.on_click(move |_, _, cx| remove_music_folder(&state, index, cx)),
 				)
 		}))
@@ -1978,7 +2018,9 @@ fn accessibility_page(ctx: &Ctx) -> SettingPage {
 	SettingPage::new("Accessibility").group(
 		SettingGroup::new()
 			.title("General")
-			.item(accessible_mode_item(ctx)),
+			.item(accessible_mode_item(ctx))
+			.item(reduce_motion_item(ctx))
+			.item(announce_tracks_item(ctx)),
 	)
 }
 
@@ -1995,7 +2037,40 @@ fn accessible_mode_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Keeps parts of the interface that normally fold away open and reachable with the \
 		 keyboard. For now this keeps every section of the Settings sidebar open. Screen \
-		 readers can't read Audious yet.",
+		 reader support doesn't need this switch, but it is new and still being tested.",
+	)
+}
+
+/// The "Reduce motion" switch. The workspace passes it on to GPUI (see `Workspace::new`).
+fn reduce_motion_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Reduce motion",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.reduce_motion,
+			move |on, cx| update_state(&write, cx, |s| s.settings.reduce_motion = on),
+		),
+	)
+	.description(
+		"Stops icons pulsing, colors fading and long names sliding, so names that don't fit \
+		 stay cut off. The visualizer keeps moving; hide it if it bothers you.",
+	)
+}
+
+/// The "Announce new tracks" switch, for screen readers (see `Workspace::track_announcement`).
+fn announce_tracks_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Announce new tracks",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.announce_tracks,
+			move |on, cx| update_state(&write, cx, |s| s.settings.announce_tracks = on),
+		),
+	)
+	.description(
+		"Has your screen reader say the title and artist when another track starts. Does \
+		 nothing without a screen reader. If yours already reads notifications, you may hear \
+		 the track twice while track notifications are on.",
 	)
 }
 
@@ -2085,7 +2160,7 @@ fn dim_strength_label(strength: f32) -> &'static str {
 
 fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
 	let (state, dim_slider) = (ctx.state.clone(), ctx.dim_slider.clone());
-	let slider = dim_slider.clone();
+	let (slider, spoken) = (dim_slider.clone(), dim_slider.clone());
 	SettingItem::new(
 		"Intensity",
 		SettingField::render(move |_, cx| {
@@ -2117,6 +2192,7 @@ fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
 		}),
 	)
 	.description("Weak, medium or strong: how dark the window gets while it is dimmed.")
+	.spoken_value(move |cx| dim_strength_label(spoken.read(cx).value()).into())
 	// Left and Right nudge the slider when the row has keyboard focus.
 	.on_step(move |up, cx| slider.update(cx, |slider, cx| slider.nudge(up, cx)))
 }
