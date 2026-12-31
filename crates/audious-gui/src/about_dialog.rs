@@ -199,7 +199,7 @@ const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet fro
 	is less than 200 metres deep). Natural Earth is in the public domain and is made by volunteers and \
 	supported by the North American Cartographic Information Society (NACIS). The files were \
 	fetched from the natural-earth-vector copy on GitHub and thinned out by \
-	scripts/gen-earth-land.py.";
+	examples/gen-earth/land.rs.";
 
 const ETOPO_URL: &str = "https://doi.org/10.25921/fd45-gt74";
 const ETOPO_TITLE: &str = "ETOPO 2022 (heights and depths for the Earth visualizers)";
@@ -210,7 +210,7 @@ const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mount
 	National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global \
 	Relief Model. It may be used and redistributed for free and comes with no warranty. It was \
 	fetched from NOAA's CoastWatch ERDDAP server, traced into outlines by \
-	scripts/gen-earth-land.py and averaged into squares by scripts/gen-earth-ice.py. Audious \
+	examples/gen-earth/land.rs and averaged into squares by examples/gen-earth/ice.rs. Audious \
 	is not affiliated with or endorsed by NOAA.";
 
 const BLUE_MARBLE_URL: &str =
@@ -222,7 +222,7 @@ const BLUE_MARBLE_TEXT: &str = "The Earth visualizers' deserts and dry grassland
 	NASA Earth Observatory images by Reto Stöckli, NASA's Goddard Space Flight Center. NASA's \
 	images are generally not subject to copyright in the US and may be used freely, and NASA \
 	asks for this credit. The dry land was worked out from the picture's colors and traced \
-	into outlines by scripts/gen-earth-land.py; the picture itself is not included. Audious \
+	into outlines by examples/gen-earth/land.rs; the picture itself is not included. Audious \
 	is not affiliated with or endorsed by NASA.";
 
 const BLACK_MARBLE_URL: &str = "https://earthobservatory.nasa.gov/features/NightLights";
@@ -235,7 +235,7 @@ const BLACK_MARBLE_TEXT: &str = "The Earth visualizers' lights on the night side
 	images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's Goddard \
 	Space Flight Center. NASA's images are generally not subject to copyright in the US \
 	and may be used freely, and NASA asks for this credit. The greyscale world map (one pixel every 0.1 degrees) was averaged into squares and \
-	its lit squares kept by scripts/gen-earth-lights.py. Audious is not affiliated with or \
+	its lit squares kept by examples/gen-earth/lights.rs. Audious is not affiliated with or \
 	endorsed by NASA.";
 
 const MOON_KIT_URL: &str = "https://svs.gsfc.nasa.gov/4720";
@@ -251,7 +251,7 @@ const MOON_KIT_TEXT: &str = "The Earth visualizers' Moon shows its real face, th
 	Camera team's Hapke Normalized WAC Mosaic (Arizona State University). NASA's images are \
 	generally not subject to copyright in the US and may be used freely, and NASA asks for \
 	this credit. The smallest color map was turned to greys and averaged into a grid of the \
-	Moon's near side and that rim by scripts/gen-earth-moon.py. Audious is not affiliated with or endorsed \
+	Moon's near side and that rim by examples/gen-earth/moon.rs. Audious is not affiliated with or endorsed \
 	by NASA.";
 
 const HIPPARCOS_URL: &str = "https://www.cosmos.esa.int/web/hipparcos/catalogues";
@@ -264,7 +264,7 @@ const HIPPARCOS_TEXT: &str = "The Earth visualizers' stars are the real ones, in
 	distributed under the CC BY-NC 3.0 IGO licence \
 	(https://creativecommons.org/licenses/by-nc/3.0/igo/), so this star table may be used and \
 	shared freely but not for commercial purposes. The stars were taken from NASA HEASARC's \
-	copy of the catalogue, with close pairs merged into one, by scripts/gen-earth-stars.py. \
+	copy of the catalogue, with close pairs merged into one, by examples/gen-earth/stars.rs. \
 	Audious is not affiliated with or endorsed by ESA.";
 
 const PLANETS_URL: &str = "https://ssd.jpl.nasa.gov/planets/approx_pos.html";

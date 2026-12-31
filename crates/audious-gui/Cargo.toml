@@ -96,3 +96,16 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 objc2 = "0.6"
 block2 = "0.6"
+
+[dev-dependencies]
+# For examples/gen-earth, which also reads JPEG and TIFF pictures. GPUI already turns these on.
+image = { workspace = true, features = ["jpeg", "tiff"] }
+
+# `cargo test` only builds examples unless told to run their tests too.
+[[example]]
+name = "gen-earth"
+test = true
+
+[[example]]
+name = "pack-windows-icon"
+test = true

@@ -2,7 +2,7 @@
 //!
 //! Ice is far from plain white seen from orbit. Slopes facing the sun are brighter than those
 //! facing away; old, bare and thin ice is pale blue; and the wind draws long streaks. The slopes
-//! are real: they come from NOAA's ETOPO 2022 (see `scripts/gen-earth-ice.py`). The patches of
+//! are real: they come from NOAA's ETOPO 2022 (see `examples/gen-earth/ice.rs`). The patches of
 //! blue and the streaks are made up.
 //!
 //! This only shades the ice sheets. Their edges, and all smaller patches of ice and snow, are
@@ -17,7 +17,7 @@ use crate::earth_maps::{
 use crate::earth_shots::compass;
 use crate::valleys::smoothstep;
 
-/// The heights of the ice sheets (see `scripts/gen-earth-ice.py`): a picture with a pixel for
+/// The heights of the ice sheets (see `examples/gen-earth/ice.rs`): a picture with a pixel for
 /// each of the maps' squares.
 const ICE_HEIGHTS: &[u8] = include_bytes!("../assets/earth/ice-heights.png");
 /// Clean snow, and bare or thin ice. Both are darker than the clouds, which float over them.
