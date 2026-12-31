@@ -130,6 +130,8 @@ const CLOUD_RELIEF: f32 = 1.1;
 /// light they get, and the sun's angles (as for [`SUNSET`]) where that starts and is full.
 const CLOUD_SIDES: f32 = 0.035;
 const CLOUD_SIDES_REACH: (f32, f32) = (SUNSET - 0.09, SUNSET + 0.07);
+/// How much of a town's light still glimmers through the thickest clouds.
+const TOWN_GLIMMER: f32 = 0.06;
 /// How high the clouds are (Earth radii). Real ones are lower; this shows their shadows.
 const CLOUD_HEIGHT: f32 = 0.0045;
 /// How far their shadows can fall (Earth radii), however low the sun.
@@ -547,7 +549,7 @@ impl<'a> Light<'a> {
 
 	/// How much of a small light on the ground at `p` (a town) gets through the clouds.
 	pub fn through_clouds(&self, p: Vector) -> f32 {
-		1.0 - 0.85 * self.cloud(p, 0.0)
+		town_through(self.cloud(p, 0.0))
 	}
 
 	/// How thick the clouds are over `p`, after their drift, on average over a patch `across` wide
@@ -687,9 +689,7 @@ impl<'a> Light<'a> {
 		// Low sun lights slanted ground a little more than a flat floor would get.
 		let facing = low_sun_boost(facing);
 		let shadow = 1.0 - CLOUD_SHADOW * shading;
-		// Thin cloud is see-through; thick cloud hides everything.
-		let thick = 1.0 - (1.0 - cloud).max(0.0).powf(1.5);
-		let solid = thick * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
+		let solid = hidden_by(cloud) * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
 		let cloud_sun = self.cloud_sunlight(up).map(|light| light * uncovered);
 		let cloud_light =
 			|k: usize| CLOUD_WHITE * (cloud_sun[k] * relief + sky[k]) + night * MOONLIT[k];
@@ -799,6 +799,18 @@ fn warmed_by_air(light: Rgb, table: &[Rgb], steep: f32) -> Rgb {
 	let warmed = filtered(light, in_table(table, steep));
 	let paler = brightness(light) / brightness(warmed).max(1e-9);
 	warmed.map(|light| light * paler)
+}
+
+/// How much of the ground a `cloud` this thick (0 to 1) hides: thin cloud is see-through, and
+/// thick cloud hides everything.
+fn hidden_by(cloud: f32) -> f32 {
+	1.0 - (1.0 - cloud).max(0.0).powf(1.5)
+}
+
+/// How much of a town's light gets through a `cloud` this thick (0 to 1). Clouds hide it as they
+/// do the ground, so they show against the lights even where they are too dark to see themselves.
+fn town_through(cloud: f32) -> f32 {
+	1.0 - (1.0 - TOWN_GLIMMER) * hidden_by(cloud)
 }
 
 /// The light of the sky itself where the sun is `up` in it (the sine of its angle). It lasts a
@@ -1356,6 +1368,18 @@ mod tests {
 		};
 		let (averaged, spotted) = (change(true), change(false));
 		assert!(averaged < 0.7 * spotted, "{averaged} against {spotted}");
+	}
+
+	#[test]
+	fn clouds_hide_towns_as_they_hide_the_ground() {
+		assert_eq!(town_through(0.0), 1.0, "a clear sky");
+		for step in 1..=10 {
+			let cloud = step as f32 / 10.0;
+			let (town, ground) = (town_through(cloud), 1.0 - hidden_by(cloud));
+			assert!(town > ground, "a glimmer gets through {cloud}");
+			assert!(town < ground + 0.1, "{town} is too bright under {cloud}");
+			assert!(town < town_through(cloud - 0.1), "thicker hides more");
+		}
 	}
 
 	#[test]
