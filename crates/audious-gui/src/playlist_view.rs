@@ -1,7 +1,7 @@
 //! The center pane: playlist tabs and the track table (Audacious's playlist, Zed's look).
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use crate::ui::a11y::{OnSpokenPress, joined};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
+use crate::ui::menu_window::menu_layer;
 use crate::ui::notification::Notification;
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
@@ -21,10 +22,10 @@ use crate::ui::{
 use crate::ui::{Icon, IconName};
 use gpui::{
 	Anchor, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, DispatchPhase, Entity,
-	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Role,
-	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-	UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
+	FileDropEvent, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+	MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+	Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+	Task, UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
 	prelude::FluentBuilder, px, relative, uniform_list, white,
 };
 
@@ -303,6 +304,9 @@ struct RowPress {
 	row_width: f32,
 	/// Whether the mouse has moved far enough for this to be a drag rather than a click.
 	dragging: bool,
+	/// Whether the mouse has left the window, where the desktop takes over the drag (see
+	/// [`crate::drag_out`]). It can come back.
+	outside: bool,
 	/// When the list last scrolled by itself because the mouse was near its top or bottom.
 	last_edge_scroll: Option<Instant>,
 }
@@ -947,6 +951,7 @@ impl PlaylistView {
 			grab_y: y - row_top,
 			row_width: f32::from(view.size.width),
 			dragging: false,
+			outside: false,
 			last_edge_scroll: None,
 		});
 	}
@@ -969,15 +974,26 @@ impl PlaylistView {
 			grab_y: self.row_height() / 2.0,
 			row_width: LIBRARY_COPY_WIDTH * self.magnification,
 			dragging: false,
+			outside: false,
 			last_edge_scroll: None,
 		});
 	}
 
 	/// The mouse moved to (`x`, `y`) (window pixels) with the left button held.
-	fn drag_to(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+	fn drag_to(&mut self, x: f32, y: f32, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(press) = self.press.as_mut() else {
 			return;
 		};
+		let window_area = Bounds::new(Point::default(), window.viewport_size());
+		let outside = crate::drag_out::supported(cx) && !window_area.contains(&point(px(x), px(y)));
+		if outside {
+			// However it got there, it is no click any more.
+			press.dragging = true;
+		} else if press.outside {
+			// Back in the window. End GPUI's drag, which would keep the tabs from noticing the
+			// mouse, and carry on with our own.
+			cx.stop_active_drag(window);
+		}
 		press.mouse_x = x;
 		press.mouse_y = y;
 		let from_library = matches!(press.picked, Picked::Library(_));
@@ -988,6 +1004,49 @@ impl PlaylistView {
 			// Redraw so the drop line and the track copy follow the mouse.
 			cx.notify();
 		}
+		self.set_outside(outside, cx);
+	}
+
+	/// The mouse left the window during a drag, or came back into it. While it is outside, the
+	/// dragged tracks' files are on offer to other programs.
+	fn set_outside(&mut self, outside: bool, cx: &mut Context<Self>) {
+		let Some(press) = self.press.as_mut() else {
+			return;
+		};
+		if press.outside == outside {
+			return;
+		}
+		press.outside = outside;
+		let files = self.dragged_files(cx).filter(|_| outside);
+		crate::drag_out::set_leaving(files.unwrap_or_default(), cx);
+		cx.notify();
+	}
+
+	/// The files of the tracks being dragged, or `None` if the playlist has changed since they
+	/// were picked up.
+	fn dragged_files(&self, cx: &App) -> Option<Vec<PathBuf>> {
+		let s = self.state.read(cx);
+		match &self.press.as_ref()?.picked {
+			Picked::Library(paths) => Some(paths.clone()),
+			Picked::Rows {
+				playlist,
+				rows,
+				edits,
+				..
+			} => {
+				let tracks = &s.session.playlists.get(*playlist)?.tracks;
+				(*edits == s.edits()).then(|| files_of(tracks, rows))
+			}
+		}
+	}
+
+	/// Forget the press, and with it any drag.
+	fn end_press(&mut self, cx: &mut Context<Self>) -> Option<RowPress> {
+		let press = self.press.take()?;
+		if press.outside {
+			crate::drag_out::set_leaving(Vec::new(), cx);
+		}
+		Some(press)
 	}
 
 	/// The left button was released. If rows were being dragged, put them where they were
@@ -998,7 +1057,7 @@ impl PlaylistView {
 		// Work out the target before the press is taken; it is part of the calculation.
 		let target = self.drop_target(cx);
 		self.hover_switch = None;
-		let Some(press) = self.press.take() else {
+		let Some(press) = self.end_press(cx) else {
 			return;
 		};
 		if !press.dragging {
@@ -1179,7 +1238,7 @@ impl PlaylistView {
 	/// Where the dragged rows would go if released now, or `None` when nothing is being
 	/// dragged or dropping wouldn't change anything.
 	fn drop_target(&self, cx: &App) -> Option<DropTarget> {
-		let press = self.press.as_ref().filter(|p| p.dragging)?;
+		let press = self.press.as_ref().filter(|p| p.dragging && !p.outside)?;
 		let (playlist, rows) = match &press.picked {
 			Picked::Rows { playlist, rows, .. } => (*playlist, rows),
 			Picked::Library(_) => return self.library_drop_target(press, cx),
@@ -1213,7 +1272,7 @@ impl PlaylistView {
 	/// While rows are dragged with the mouse near the top or bottom of the list (or past it),
 	/// scroll the list that way. Returns true if it should run again next frame.
 	fn edge_scroll(&mut self) -> bool {
-		let Some(press) = self.press.as_mut().filter(|p| p.dragging) else {
+		let Some(press) = self.press.as_mut().filter(|p| p.dragging && !p.outside) else {
 			return false;
 		};
 		let handle = self.scroll.0.borrow().base_handle.clone();
@@ -1899,12 +1958,11 @@ impl PlaylistView {
 			// The keyboard's sort menu hangs from the headers' bottom-left corner.
 			.when_some(self.sort_menu.as_ref(), |row, (menu, _)| {
 				row.relative().child(
-					div().absolute().top(relative(1.)).left_0().child(deferred(
-						anchored()
-							.anchor(Anchor::TopLeft)
-							.snap_to_window_with_margin(px(8.))
-							.child(div().occlude().mt_1().ml_3().child(menu.clone())),
-					)),
+					div()
+						.absolute()
+						.top(relative(1.))
+						.left_0()
+						.child(menu_layer(menu, Anchor::TopLeft, 12., cx)),
 				)
 			})
 	}
@@ -1913,7 +1971,7 @@ impl PlaylistView {
 	/// mouse, drawn above everything in the window so it stays visible over the tabs and other
 	/// panels. When several tracks are dragged, a badge says how many.
 	fn render_drag_copy(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-		let press = self.press.as_ref().filter(|p| p.dragging)?;
+		let press = self.press.as_ref().filter(|p| p.dragging && !p.outside)?;
 		let s = self.state.read(cx);
 		let theme = cx.theme();
 		let fonts = ScriptFonts::current(cx);
@@ -2158,6 +2216,7 @@ impl PlaylistView {
 					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
 						this.click_row(row, ev, window, cx)
 					}))
+					.map(|d| crate::drag_out::draggable_out(d, cx))
 					.into_any_element()
 			})
 			.collect()
@@ -2504,14 +2563,15 @@ fn row_to_play(tabs_focused: bool, selected: Option<usize>) -> Option<usize> {
 /// unless a row was pressed.
 fn follow_mouse(view: &Entity<PlaylistView>, window: &mut Window) {
 	let moving = view.clone();
-	window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+	window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
 		if phase != DispatchPhase::Bubble {
 			return;
 		}
 		moving.update(cx, |this, cx| {
 			if event.pressed_button == Some(MouseButton::Left) {
-				this.drag_to(f32::from(event.position.x), f32::from(event.position.y), cx);
-			} else if this.press.take().is_some() {
+				let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+				this.drag_to(x, y, window, cx);
+			} else if this.end_press(cx).is_some() {
 				// The release happened somewhere we didn't hear about (e.g. outside the
 				// window); give up on the drag rather than leave it stuck.
 				cx.notify();
@@ -2527,6 +2587,31 @@ fn follow_mouse(view: &Entity<PlaylistView>, window: &mut Window) {
 		}
 		releasing.update(cx, |this, cx| this.drop_rows(event.modifiers.shift, cx));
 	});
+	// Once the desktop has taken a drag over, it reports these instead of moves and releases.
+	let handed_over = view.clone();
+	window.on_mouse_event(move |event: &FileDropEvent, phase, _, cx| {
+		if phase != DispatchPhase::Bubble {
+			return;
+		}
+		handed_over.update(cx, |this, cx| match event {
+			// It had come back into the window, and leaves it again.
+			FileDropEvent::Exited => this.set_outside(true, cx),
+			// Dropped somewhere else, or cancelled.
+			FileDropEvent::Ended if this.end_press(cx).is_some() => cx.notify(),
+			_ => {}
+		});
+	});
+}
+
+/// The files behind these rows of a playlist, each once: the same track can be in it twice, but
+/// other programs should get one file.
+fn files_of(tracks: &[PathBuf], rows: &[usize]) -> Vec<PathBuf> {
+	let mut seen = HashSet::new();
+	rows.iter()
+		.filter_map(|&row| tracks.get(row))
+		.filter(|&path| seen.insert(path))
+		.cloned()
+		.collect()
 }
 
 /// The row `delta` rows away from `current` among `len` rows, looping round past either end.
@@ -2917,6 +3002,14 @@ mod tests {
 			assert_eq!(gap_at(-50.0, row, 5), 0, "above the list");
 			assert_eq!(gap_at(row * 40.0, row, 5), 5, "below the last row");
 		}
+	}
+
+	#[test]
+	fn dragging_out_offers_each_file_once_in_order() {
+		let tracks = paths(&["a", "b", "a", "c"]);
+		assert_eq!(files_of(&tracks, &[0, 1, 2]), paths(&["a", "b"]));
+		// A row that no longer exists is skipped.
+		assert_eq!(files_of(&tracks, &[3, 9]), paths(&["c"]));
 	}
 
 	#[test]

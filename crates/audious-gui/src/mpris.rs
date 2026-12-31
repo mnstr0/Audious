@@ -16,6 +16,7 @@ use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 use audious_library::CoverCache;
 use audious_library::settings::Repeat;
 
+use crate::single_instance;
 use crate::state::{AppState, Transport};
 
 /// A request from a media controller.
@@ -269,12 +270,7 @@ fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow
 		return Ok(());
 	}
 	if let Remote::Raise = cmd {
-		cx.update(|cx| {
-			cx.activate(true);
-			if let Some(window) = cx.windows().first() {
-				let _ = window.update(cx, |_, window, _| window.activate_window());
-			}
-		});
+		cx.update(single_instance::bring_forward);
 		return Ok(());
 	}
 	state.update(cx, |s, cx| {

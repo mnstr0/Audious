@@ -1029,6 +1029,7 @@ impl LibraryPanel {
 						window.focus(&this.focus, cx);
 						this.click_history(i, ev, cx)
 					}))
+					.map(|d| crate::drag_out::draggable_out(d, cx))
 					.into_any_element()
 			})
 			.collect()
@@ -1800,6 +1801,7 @@ impl LibraryPanel {
 						window.focus(&this.focus, cx);
 						this.click(i, ev, cx)
 					}))
+					.map(|d| crate::drag_out::draggable_out(d, cx))
 					.into_any_element()
 			})
 			.collect()

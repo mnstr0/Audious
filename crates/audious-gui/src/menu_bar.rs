@@ -19,11 +19,12 @@ use crate::ui::button::Button;
 use crate::ui::h_flex;
 use crate::ui::keys::bind;
 use crate::ui::menu::PopupMenu;
+use crate::ui::menu_window::menu_layer;
 use gpui::{
 	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
 	InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-	StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, canvas, deferred,
-	div, prelude::FluentBuilder, px,
+	StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div,
+	prelude::FluentBuilder,
 };
 
 use crate::actions::*;
@@ -262,12 +263,7 @@ impl MenuBar {
 			}))
 			.when_some(self.open.as_ref().filter(|_| is_open), |d, open| {
 				// Drawn on top of everything, just below the title.
-				d.child(deferred(
-					anchored()
-						.anchor(Anchor::TopLeft)
-						.snap_to_window_with_margin(px(8.))
-						.child(div().occlude().top_1().child(open.popup.clone())),
-				))
+				d.child(menu_layer(&open.popup, Anchor::TopLeft, 0., cx))
 			})
 			.into_any_element()
 	}

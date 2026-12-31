@@ -18,6 +18,7 @@ mod clock;
 mod color_picker;
 mod cover;
 mod cover_picker;
+mod drag_out;
 mod earth;
 mod earth_air;
 mod earth_corona;
@@ -45,7 +46,10 @@ mod full_visualizer;
 // Keeps the miniplayer above other windows by asking KWin, KDE Plasma's window manager.
 #[cfg(target_os = "linux")]
 mod keep_above;
+mod keep_awake;
 mod keybinds_dialog;
+#[cfg(target_os = "linux")]
+mod kwin;
 mod lava_lamp;
 mod layout;
 mod library_panel;
@@ -75,6 +79,9 @@ mod retro;
 mod script_fonts;
 mod settings_dialog;
 mod silk;
+// Hands files to the Audious that is already running. macOS does this by itself.
+#[cfg(target_os = "linux")]
+mod single_instance;
 mod sound_server;
 mod spectrogram;
 mod spectrum;
@@ -111,6 +118,38 @@ const APP_NAME: &str = "Audious";
 fn main() {
 	env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
+	// Absolute, because a running Audious they are handed to has a different current folder.
+	let files: Vec<PathBuf> = std::env::args_os()
+		.skip(1)
+		.map(|file| std::path::absolute(&file).unwrap_or_else(|_| file.into()))
+		.collect();
+
+	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
+	// render as nothing.
+	// `gpui_platform::application()` would do the same, but keep the platform object to itself.
+	let platform = gpui_platform::current_platform(false);
+	let app = Application::with_platform(platform.clone()).with_assets(ui::assets::Assets);
+	// Files opened while the app runs arrive here, not on the command line: on macOS from Finder
+	// (double-click, "Open With", dropped on the Dock icon), on Linux from a second Audious.
+	// Neither has access to the app's state, so they pass the files through a channel to a task
+	// started below.
+	let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<Vec<PathBuf>>();
+	// Before the playlists are loaded, so two copies never both save them. After the platform is
+	// made, which has to happen before any threads start.
+	#[cfg(target_os = "linux")]
+	let instance = match single_instance::claim(&files, open_tx.clone()) {
+		single_instance::Claim::Only(connection) => connection,
+		single_instance::Claim::HandedOver => {
+			println!(
+				"Audious is already running, so it was asked to open this instead. To start this copy, quit that one first."
+			);
+			return;
+		}
+	};
+	app.on_open_urls(move |urls| {
+		let _ = open_tx.unbounded_send(opened_files::paths_from_urls(&urls));
+	});
+
 	let settings = Settings::load(&paths::settings_file());
 	let session = PlaylistStore::default_location()
 		.load()
@@ -121,21 +160,6 @@ fn main() {
 	let history = History::load(&paths::history_file()).unwrap_or_else(|e| {
 		log::warn!("history: {e}");
 		Default::default()
-	});
-	let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-
-	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
-	// render as nothing.
-	// `gpui_platform::application()` would do the same, but keep the platform object to itself.
-	let platform = gpui_platform::current_platform(false);
-	let app = Application::with_platform(platform.clone()).with_assets(ui::assets::Assets);
-	// Files opened from Finder (double-click, "Open With", dropped on the Dock icon) arrive as
-	// links while the app runs, not on the command line. This callback has no access to the
-	// app's state, so it passes them through a channel to a task started below. Linux never
-	// calls it.
-	let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
-	app.on_open_urls(move |urls| {
-		let _ = open_tx.unbounded_send(urls);
 	});
 	app.run(move |cx: &mut App| {
 		// Windows groups our window, notifications and media controls under this id.
@@ -182,16 +206,20 @@ fn main() {
 			}
 		});
 
-		// Play files opened from Finder (see `on_open_urls` above).
+		// Play files opened while the app runs (see `open_tx` above).
 		let open_state = state.clone();
 		cx.spawn(async move |cx| {
 			use futures::StreamExt;
-			while let Some(urls) = open_rx.next().await {
-				let files = opened_files::paths_from_urls(&urls);
-				if files.is_empty() {
-					continue;
+			// Other copies find this one for as long as the connection is kept.
+			#[cfg(target_os = "linux")]
+			let _instance = instance;
+			while let Some(files) = open_rx.next().await {
+				// Started without files, a second Audious only wants the window shown.
+				if !files.is_empty() {
+					cx.update(|cx| update_state(&open_state, cx, |s| s.play_files(files)));
 				}
-				cx.update(|cx| update_state(&open_state, cx, |s| s.play_files(files)));
+				#[cfg(target_os = "linux")]
+				cx.update(single_instance::bring_forward);
 			}
 		})
 		.detach();

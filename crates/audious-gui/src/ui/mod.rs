@@ -14,6 +14,7 @@ mod icon;
 pub mod keys;
 pub mod marquee;
 pub mod menu;
+pub mod menu_window;
 pub mod notification;
 pub mod overlay;
 pub mod reveal;

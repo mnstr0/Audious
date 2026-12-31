@@ -26,6 +26,7 @@ use crate::ui::IconName;
 use crate::ui::a11y::{SpokenLine, announcement, joined, name_with_value};
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
+use crate::ui::menu_window::menu_layer;
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::window_frame::SHADOW;
@@ -40,8 +41,8 @@ use gpui::{
 	InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
 	NavigationDirection, ObjectFit, ParentElement, PathPromptOptions, Pixels, Point, Render, Role,
 	ScrollEvent, SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled,
-	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, anchored, black,
-	canvas, deferred, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
+	StyledImage, StyledText, Subscription, Task, Window, WindowControlArea, black, canvas, div,
+	ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -53,6 +54,7 @@ use crate::format;
 use crate::full_visualizer::{self, CardClock, CardDetails};
 #[cfg(target_os = "linux")]
 use crate::keep_above::KeepAbove;
+use crate::keep_awake::KeepAwake;
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::{LibraryPanel, PlaylistCreated, TrackPressed};
@@ -806,6 +808,8 @@ pub struct Workspace {
 	/// Keeps the window above others while the miniplayer is shown.
 	#[cfg(target_os = "linux")]
 	keep_above: KeepAbove,
+	/// Keeps the computer awake, and the screen on, while they should be.
+	keep_awake: KeepAwake,
 	/// The size the window should take but may not have yet.
 	wanted_size: Option<WantedSize>,
 	/// Counts down to checking the size after a resize; each resize replaces it.
@@ -910,6 +914,7 @@ impl Workspace {
 			// GPUI redraws the windows if this changed, and does nothing otherwise.
 			let reduce_motion = state.read(cx).settings.reduce_motion;
 			cx.set_reduce_motion(reduce_motion);
+			this.update_keep_awake(cx);
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
 			// A new track brings the full-screen visualizer's card back.
@@ -1030,6 +1035,7 @@ impl Workspace {
 			mini_press: false,
 			#[cfg(target_os = "linux")]
 			keep_above: KeepAbove::start(cx),
+			keep_awake: KeepAwake::default(),
 			wanted_size: None,
 			settle_timer: None,
 			output_menu: None,
@@ -1679,14 +1685,12 @@ impl Workspace {
 					}),
 			)
 			.when_some(self.output_menu.as_ref(), |d, (menu, _)| {
-				d.child(
-					div().absolute().top_0().right_0().child(deferred(
-						anchored()
-							.anchor(Anchor::BottomRight)
-							.snap_to_window_with_margin(px(8.))
-							.child(div().occlude().mb_1().child(menu.clone())),
-					)),
-				)
+				d.child(div().absolute().top_0().right_0().child(menu_layer(
+					menu,
+					Anchor::BottomRight,
+					0.,
+					cx,
+				)))
 			})
 	}
 
@@ -3309,6 +3313,7 @@ impl Workspace {
 			window_was_full_screen,
 		});
 		self.update_keep_above();
+		self.update_keep_awake(cx);
 		// Show the now-playing card again from the start.
 		self.card.show(Instant::now());
 		self.start_pointer_countdown(cx);
@@ -3322,6 +3327,7 @@ impl Workspace {
 			return;
 		};
 		self.update_keep_above();
+		self.update_keep_awake(cx);
 		if !full.window_was_full_screen && window.is_fullscreen() {
 			window.toggle_fullscreen();
 		}
@@ -3367,6 +3373,7 @@ impl Workspace {
 			},
 		});
 		self.update_keep_above();
+		self.update_keep_awake(cx);
 		if full_screen {
 			window.toggle_fullscreen();
 		}
@@ -3388,6 +3395,7 @@ impl Workspace {
 			return;
 		};
 		self.update_keep_above();
+		self.update_keep_awake(cx);
 		if window_is_free(window) && (mini.was_maximized || mini.was_full_screen) {
 			// It fills the screen again now; the old size is for when it is restored.
 			self.wanted_size = Some(WantedSize {
@@ -3426,6 +3434,14 @@ impl Workspace {
 		#[cfg(target_os = "linux")]
 		self.keep_above
 			.set(self.mini.is_some() && self.full_visualizer.is_none());
+	}
+
+	/// Keep the computer awake while music plays, and the screen on too while the full-screen
+	/// visualizer is shown.
+	fn update_keep_awake(&mut self, cx: &App) {
+		let playing = self.state.read(cx).transport == Transport::Playing;
+		self.keep_awake
+			.update(playing, self.full_visualizer.is_some(), cx);
 	}
 
 	/// Resize the window to `size` (shadow included), now or as soon as it can be resized.

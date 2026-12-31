@@ -58,6 +58,8 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | Drag within a playlist | Move the tracks to where they're dropped |
 | Drag to another playlist (onto its tab, or into it once hovering the tab has opened it) | Copy the tracks there; the first playlist keeps them |
 | `Shift` + drag to another playlist (hold `Shift` as you let go) | Move the tracks there instead |
+| Drag out of the window (Linux on Wayland, macOS) | Give the tracks' files to another program, such as a file manager |
+| Middle-click in a text field (Linux) | Paste the text selected last, in Audious or any other program |
 | Right-click + scroll, anywhere in the window (hold the right button while scrolling) | Seek 5 s per wheel notch, like scrolling on the seek bar. Works over popups and in the miniplayer and full-screen visualizer too. Right-clicking outside an open menu closes it, and right-clicking the title bar can open the desktop's window menu instead |
 | `Alt` + right-click + scroll (`⌥ Option` on macOS) | The same, but 10 s per wheel notch |
 

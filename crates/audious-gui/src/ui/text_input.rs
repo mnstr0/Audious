@@ -246,8 +246,37 @@ impl InputState {
 		}
 	}
 
-	fn on_mouse_up(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-		self.selecting = false;
+	fn on_mouse_up(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+		if self.selecting {
+			self.selecting = false;
+			self.share_selection(cx);
+		}
+	}
+
+	/// Middle click: put the cursor there and insert the text selected last, in any program.
+	fn on_middle_click(
+		&mut self,
+		event: &MouseDownEvent,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let Some(text) = primary_selection::read(cx) else {
+			return;
+		};
+		window.focus(&self.focus, cx);
+		let index = self.index_for_mouse(event.position);
+		self.edit_and_report(cx, |e| {
+			e.move_to(index);
+			e.replace(None, &text);
+		});
+	}
+
+	/// Offer the selected text, if any, for pasting with a middle click.
+	fn share_selection(&self, cx: &App) {
+		let selected = self.edit.selected_text();
+		if !selected.is_empty() {
+			primary_selection::write(selected, cx);
+		}
 	}
 
 	fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -270,6 +299,33 @@ impl InputState {
 			self.edit_and_report(cx, |e| e.replace(None, &text));
 		}
 	}
+}
+
+/// The *primary selection*: the text selected last, which a middle click pastes. It is separate
+/// from the clipboard, and only Linux has it.
+#[cfg(target_os = "linux")]
+mod primary_selection {
+	use gpui::{App, ClipboardItem};
+
+	pub fn read(cx: &App) -> Option<String> {
+		cx.read_from_primary().and_then(|item| item.text())
+	}
+
+	pub fn write(text: &str, cx: &App) {
+		cx.write_to_primary(ClipboardItem::new_string(text.to_string()));
+	}
+}
+
+/// Elsewhere there is nothing to paste, so a middle click does nothing.
+#[cfg(not(target_os = "linux"))]
+mod primary_selection {
+	use gpui::App;
+
+	pub fn read(_: &App) -> Option<String> {
+		None
+	}
+
+	pub fn write(_: &str, _: &App) {}
 }
 
 /// Hooks the field into GPUI's text input: typed characters and input-method composition arrive
@@ -685,7 +741,13 @@ impl InputState {
 		cx: &Context<Self>,
 		change: fn(&mut TextEdit),
 	) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-		cx.listener(move |this, _: &A, _, cx| this.edit_and_report(cx, change))
+		cx.listener(move |this, _: &A, _, cx| {
+			let before = this.edit.selection();
+			this.edit_and_report(cx, change);
+			if this.edit.selection() != before {
+				this.share_selection(cx);
+			}
+		})
 	}
 }
 
@@ -721,6 +783,7 @@ impl Render for InputState {
 			.on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
 			.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
 			.on_mouse_move(cx.listener(Self::on_mouse_move))
+			.on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_click))
 			.child(
 				div()
 					.flex_1()

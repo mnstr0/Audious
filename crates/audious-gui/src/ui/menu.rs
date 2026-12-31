@@ -11,16 +11,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	AccessibleAction, Action, Anchor, App, AppContext, Context, DismissEvent, ElementId, Entity,
-	EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement, KeyBinding,
-	Keystroke, ParentElement, Render, RenderOnce, Role, ScrollHandle, SharedString,
-	StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, actions, anchored,
-	deferred, div, prelude::FluentBuilder, px, relative,
+	AccessibleAction, Action, Anchor, AnyElement, AnyWindowHandle, App, AppContext, Context,
+	DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Global,
+	InteractiveElement, IntoElement, KeyBinding, Keystroke, ParentElement, Pixels, Render,
+	RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+	WeakEntity, Window, actions, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::a11y::{description, toggled};
 use super::button::Button;
 use super::keys::bind;
+use super::menu_window::{Place, menu_layer};
 use super::overlay;
 use super::{ActiveTheme, Corners, Icon, IconName, h_flex, rems_from_px, v_flex};
 
@@ -135,6 +136,11 @@ pub struct PopupMenu {
 	return_focus: Option<FocusHandle>,
 	/// What a screen reader calls the menu (see [`PopupMenu::spoken_name`]).
 	spoken_name: Option<SharedString>,
+	/// Whether the menu is drawn in the app's window or in one of its own.
+	place: Place,
+	/// Each entry's keyboard shortcut, for the menu's own window: only the app's window knows
+	/// which shortcuts work where.
+	shortcuts: Vec<Option<SharedString>>,
 }
 
 /// The menu opened last, so [`close_open_menu`] can reach it. The handle is weak: it doesn't
@@ -179,6 +185,8 @@ impl PopupMenu {
 				scroll: ScrollHandle::new(),
 				return_focus: None,
 				spoken_name: None,
+				place: Place::Unknown,
+				shortcuts: Vec::new(),
 			};
 			build(menu, window, cx)
 		});
@@ -192,6 +200,28 @@ impl PopupMenu {
 		if let Some(previous) = &self.return_focus {
 			window.focus(previous, cx);
 		}
+	}
+
+	/// Where the menu is drawn (see [`super::menu_window`]).
+	pub fn place(&self) -> Place {
+		self.place
+	}
+
+	/// Draw the menu there from now on.
+	pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
+		self.place = place;
+		cx.notify();
+	}
+
+	/// Close the menu when `window`, the app's window, stops being the active one. A menu in a
+	/// window of its own would otherwise stay on the screen.
+	pub fn close_with_window_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		cx.observe_window_activation(window, |_, window, cx| {
+			if !window.is_window_active() {
+				cx.emit(DismissEvent);
+			}
+		})
+		.detach();
 	}
 
 	/// What a screen reader calls the menu when it opens, e.g. "File".
@@ -469,13 +499,11 @@ fn key_name(key: &str) -> String {
 	}
 }
 
-impl Render for PopupMenu {
-	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PopupMenu {
+	/// The menu's entries, one element each. `parent` is the app's window if they are drawn in
+	/// another one: a clicked entry then runs in the app's window.
+	fn rows(&self, parent: Option<AnyWindowHandle>, cx: &mut Context<Self>) -> Vec<AnyElement> {
 		let theme = cx.theme().clone();
-		// The padding above and below the entries (in rems) plus the 1-pixel border on each side,
-		// in pixels, to take off `max_height`.
-		let padding_and_border =
-			rems_from_px(2. * MENU_PADDING).to_pixels(window.rem_size()) + px(2.);
 		let tick_column = self.entries.iter().any(|e| {
 			matches!(
 				e,
@@ -485,24 +513,21 @@ impl Render for PopupMenu {
 				}
 			)
 		});
-		let rows: Vec<_> = self
-			.entries
+		self.entries
 			.iter()
 			.enumerate()
 			.map(|(index, entry)| match entry {
 				Entry::Separator => div().my_1().h(px(1.)).bg(theme.border).into_any_element(),
 				Entry::Item {
 					label,
-					action,
 					checkable,
 					checked,
 					disabled,
 					..
 				} => {
 					let highlighted = self.selected == Some(index) && !disabled;
-					let shortcut = action
-						.as_ref()
-						.and_then(|a| self.shortcut(a.as_ref(), window));
+					let shortcut = self.shortcuts.get(index).cloned().flatten();
+					let pick = Self::picker(index, parent, cx);
 					h_flex()
 						.id(("menu-entry", index))
 						.role(if *checkable {
@@ -519,9 +544,9 @@ impl Render for PopupMenu {
 						// The menu keeps the keyboard focus and moves this highlight.
 						.when(highlighted, |row| row.aria_active_descendant())
 						.when(!*disabled, |row| {
-							let menu = cx.entity();
+							let pick = pick.clone();
 							row.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-								menu.update(cx, |menu, cx| menu.confirm(index, false, window, cx))
+								pick(false, window, cx)
 							})
 						})
 						.h(rems_from_px(ENTRY_HEIGHT))
@@ -540,9 +565,7 @@ impl Render for PopupMenu {
 									cx.notify();
 								}
 							}))
-							.on_click(cx.listener(
-								move |this, _, window, cx| this.confirm(index, true, window, cx),
-							))
+							.on_click(move |_, window, cx| pick(true, window, cx))
 						})
 						.when(tick_column, |row| {
 							row.child(div().size(rems_from_px(14.)).flex_shrink_0().when(
@@ -565,9 +588,97 @@ impl Render for PopupMenu {
 						.into_any_element()
 				}
 			})
-			.collect();
+			.collect()
+	}
 
+	/// A function that picks entry `index`, by mouse or not, from whichever window the entry is
+	/// drawn in (see [`Self::rows`]).
+	fn picker(
+		index: usize,
+		parent: Option<AnyWindowHandle>,
+		cx: &Context<Self>,
+	) -> impl Fn(bool, &mut Window, &mut App) + Clone + use<> {
+		// Weak, so the entries don't keep a closed menu alive: its own window closes when the
+		// menu is gone. The updates fail only if the menu or the app's window just closed.
+		let menu = cx.weak_entity();
+		move |by_mouse, window, cx| {
+			let confirm = |window: &mut Window, cx: &mut App| {
+				let _ = menu.update(cx, |menu, cx| menu.confirm(index, by_mouse, window, cx));
+			};
+			match parent {
+				None => confirm(window, cx),
+				Some(parent) => {
+					let _ = parent.update(cx, |_, window, cx| confirm(window, cx));
+				}
+			}
+		}
+	}
+
+	/// The menu's box with the entries in it, which scroll once it is taller than `max_height`.
+	fn sheet(
+		&self,
+		parent: Option<AnyWindowHandle>,
+		max_height: Option<Pixels>,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> Div {
+		let theme = cx.theme().clone();
+		// The padding above and below the entries (in rems) plus the 1-pixel border on each side,
+		// in pixels, to take off `max_height`.
+		let padding_and_border =
+			rems_from_px(2. * MENU_PADDING).to_pixels(window.rem_size()) + px(2.);
+		// While the menu has its own window, only that one scrolls and measures.
+		let scrolls = parent.is_some() || self.place != Place::Popup;
 		v_flex()
+			.min_w(rems_from_px(200.))
+			.p(rems_from_px(MENU_PADDING))
+			.bg(theme.popover)
+			.text_color(theme.popover_foreground)
+			.text_sm()
+			.border_1()
+			.border_color(theme.border)
+			.corners_md(&theme)
+			// The entries scroll inside the padding and border, not under them, so an entry
+			// scrolled to the edge isn't cut off.
+			.child(
+				v_flex()
+					.id("popup-menu-entries")
+					.when(scrolls, |entries| entries.track_scroll(&self.scroll))
+					.when_some(max_height, |entries, height| {
+						entries
+							.max_h(height - padding_and_border)
+							.overflow_y_scroll()
+					})
+					.children(self.rows(parent, cx)),
+			)
+	}
+
+	/// The menu as its own window shows it, `height` tall at most. `parent` is the app's window.
+	pub fn popup_sheet(
+		&mut self,
+		parent: AnyWindowHandle,
+		height: Pixels,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement + use<> {
+		self.sheet(Some(parent), Some(height), window, cx)
+	}
+}
+
+impl Render for PopupMenu {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		self.shortcuts = self
+			.entries
+			.iter()
+			.map(|entry| match entry {
+				Entry::Item {
+					action: Some(action),
+					..
+				} => self.shortcut(action.as_ref(), window),
+				_ => None,
+			})
+			.collect();
+		self.sheet(None, self.max_height, window, cx)
 			.id("popup-menu")
 			.role(Role::Menu)
 			.when_some(self.spoken_name.clone(), |menu, name| menu.aria_label(name))
@@ -588,28 +699,7 @@ impl Render for PopupMenu {
 			.on_mouse_down_out(cx.listener(|_, _, window, cx| {
 				cx.defer_in(window, |_, _, cx| cx.emit(DismissEvent));
 			}))
-			.min_w(rems_from_px(200.))
-			.p(rems_from_px(MENU_PADDING))
-			.bg(theme.popover)
-			.text_color(theme.popover_foreground)
-			.text_sm()
-			.border_1()
-			.border_color(theme.border)
-			.corners_md(&theme)
 			.shadow_lg()
-			// The entries scroll inside the padding and border, not under them, so an entry
-			// scrolled to the edge isn't cut off.
-			.child(
-				v_flex()
-					.id("popup-menu-entries")
-					.track_scroll(&self.scroll)
-					.when_some(self.max_height, |entries, height| {
-						entries
-							.max_h(height - padding_and_border)
-							.overflow_y_scroll()
-					})
-					.children(rows),
-			)
 	}
 }
 
@@ -761,12 +851,7 @@ impl RenderOnce for DropdownMenu {
 								p.left_0()
 							}
 						})
-						.child(deferred(
-							anchored()
-								.anchor(self.anchor)
-								.snap_to_window_with_margin(px(8.))
-								.child(div().occlude().mt_1().child(menu)),
-						)),
+						.child(menu_layer(&menu, self.anchor, 0., cx)),
 				)
 			})
 	}
