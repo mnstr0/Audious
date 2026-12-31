@@ -1,7 +1,7 @@
 {
 	"source": "https://github.com/catppuccin/zed",
 	"licence": "MIT, Copyright (c) 2021 Catppuccin",
-	"converted_from": "a Zed theme, by scripts/convert-zed-theme.py",
+	"converted_from": "a Zed theme, by the convert-zed-theme example of audious-library",
 	"themes": [
 		{
 			"name": "Catppuccin Latte",

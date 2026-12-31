@@ -1,7 +1,7 @@
 {
 	"source": "https://github.com/dracula/zed",
 	"licence": "MIT, Copyright (c) 2023 Dracula Theme",
-	"converted_from": "a Zed theme, by scripts/convert-zed-theme.py",
+	"converted_from": "a Zed theme, by the convert-zed-theme example of audious-library",
 	"themes": [
 		{
 			"name": "Dracula",

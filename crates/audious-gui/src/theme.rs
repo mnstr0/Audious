@@ -182,7 +182,7 @@ pub struct BuiltInTheme {
 	/// The full licence text, shown in the About dialog.
 	pub licence: &'static str,
 	/// The theme file, in Audious's format (converted from the project's Zed theme by
-	/// `scripts/convert-zed-theme.py`).
+	/// audious-library's `convert-zed-theme` example).
 	json: &'static str,
 }
 

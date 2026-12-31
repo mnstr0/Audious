@@ -19,3 +19,8 @@ ebur128.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# `cargo test` only builds examples unless told to run their tests too.
+[[example]]
+name = "convert-zed-theme"
+test = true

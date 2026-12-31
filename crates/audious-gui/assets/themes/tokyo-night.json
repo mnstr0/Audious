@@ -1,7 +1,7 @@
 {
 	"source": "https://github.com/ssaunderss/zed-tokyo-night",
 	"licence": "MIT, Copyright (c) 2024 Austin Saunders",
-	"converted_from": "a Zed theme, by scripts/convert-zed-theme.py",
+	"converted_from": "a Zed theme, by the convert-zed-theme example of audious-library",
 	"themes": [
 		{
 			"name": "Tokyo Night",

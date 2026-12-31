@@ -71,10 +71,11 @@ Anything else (a misspelt key, a color that isn't valid) is reported in the log
 
 ## Built-in themes
 
-Each was converted from its project's Zed theme with `scripts/convert-zed-theme.py`, which
-keeps only the colors Audious uses, so these are modified versions of the originals. Each is
-under the MIT licence; the full text is in the `LICENSE-*` file next to it, in
-`THIRD-PARTY-NOTICES.md`, and in the app under About → Show licence texts.
+Each was converted from its project's Zed theme with the `convert-zed-theme` tool
+(`crates/audious-library/examples/convert-zed-theme.rs`), which keeps only the
+colors Audious uses, so these are modified versions of the originals. Each is under the MIT
+licence; the full text is in the `LICENSE-*` file next to it, in `THIRD-PARTY-NOTICES.md`, and
+in the app under About → Show licence texts.
 
 | File | Themes | Converted from | Version | Licence |
 |---|---|---|---|---|
@@ -92,7 +93,8 @@ converter repairs it to `#0f4b6e`.
 1. Download the project's Zed theme file (the path is in the table above).
 2. Convert it, for example:
    ```bash
-   ./scripts/convert-zed-theme.py dracula-upstream.json crates/audious-gui/assets/themes/dracula.json \
+   cargo run -p audious-library --example convert-zed-theme -- \
+   	dracula-upstream.json crates/audious-gui/assets/themes/dracula.json \
    	--source https://github.com/dracula/zed --licence "MIT, Copyright (c) 2023 Dracula Theme"
    ```
 3. For a new theme, also add its licence here as `LICENSE-<name>`, an entry to
