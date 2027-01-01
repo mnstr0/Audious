@@ -27,6 +27,7 @@ use gpui::{
 	Bounds, BoxShadow, Corners, Hsla, Pixels, Point, Rgba, Window, fill, hsla, point, px, size,
 };
 
+use crate::cover::luminance;
 use crate::earth::EarthColors;
 use crate::earth_air::{AIR_HEIGHT, left_past_edge};
 use crate::earth_eclipse::{covered_by_earth, moon_at, near_earths_shadow};
@@ -52,6 +53,11 @@ const STAR_SIZE: f32 = 1.4;
 /// the whole sky is without changing how the stars compare: a smaller number dims them all,
 /// a bigger one brightens them all.
 const STAR_FULL: f32 = 1.0;
+
+/// How bright the color of Sirius, the brightest star, looks next to white (see [`luminance`]).
+/// Every other star's light is evened out to match it (see [`color_makeup`]), so Sirius is drawn
+/// as it is and the sky as a whole stays about as bright.
+const SIRIUS_LUMINANCE: f32 = 0.7;
 
 /// The biggest dot (pixels) drawn at its true share of light, about the size of the brightest
 /// star's, and how fast bigger ones grow past it (1 would be in full). Venus gives up to 20 times
@@ -521,13 +527,34 @@ fn star_color(b_minus_v: f32) -> Hsla {
 	.into()
 }
 
-/// The real color of every star in [`BRIGHT_STARS`] (see [`star_color`]), worked out once.
-fn star_colors() -> &'static [Hsla] {
-	static COLORS: OnceLock<Vec<Hsla>> = OnceLock::new();
+/// How many times more light a dot of the real star color `real` needs, to look as bright as one
+/// of the same size and opacity in the color of Sirius. A magnitude is the light the eye sees,
+/// but a blue or orange dot gives the eye less of it than a nearly white one.
+fn color_makeup(real: Hsla) -> f32 {
+	SIRIUS_LUMINANCE / luminance(real)
+}
+
+/// The light to draw a star or planet with, from its true `light` and the [`color_makeup`] of its
+/// real color. Only the natural colors need it: the theme's and cover's colors replace the real
+/// ones, so there the light stays as it is.
+fn light_in_color(light: f32, makeup: f32, colors: EarthColors) -> f32 {
+	match colors {
+		EarthColors::Natural => light * makeup,
+		_ => light,
+	}
+}
+
+/// The real color of every star in [`BRIGHT_STARS`] (see [`star_color`]) and its
+/// [`color_makeup`], worked out once.
+fn star_colors() -> &'static [(Hsla, f32)] {
+	static COLORS: OnceLock<Vec<(Hsla, f32)>> = OnceLock::new();
 	COLORS.get_or_init(|| {
 		BRIGHT_STARS
 			.iter()
-			.map(|star| star_color(f32::from(star[3]) / 100.0))
+			.map(|star| {
+				let real = star_color(f32::from(star[3]) / 100.0);
+				(real, color_makeup(real))
+			})
 			.collect()
 	})
 }
@@ -567,8 +594,9 @@ pub fn paint_stars(
 		.iter()
 		.zip(star_colors())
 		.zip(star_directions());
-	for ((&star, &real), &home) in stars {
-		let look = star_look(star_light(f32::from(star[2]) / 100.0) * exposure);
+	for ((&star, &(real, makeup)), &home) in stars {
+		let light = star_light(f32::from(star[2]) / 100.0) * exposure;
+		let look = star_look(light_in_color(light, makeup, colors));
 		paint_star(
 			bounds,
 			camera,
@@ -593,9 +621,11 @@ pub fn paint_planets(
 	for planet in sky.planets {
 		let direction = sky.stars.place(planet.direction);
 		let clear = clear_of_glare(direction, sky.sun, sun_shows(camera, sky.sun));
+		let real = star_color(planet.color_index);
 		let light = star_light(planet.magnitude) * exposure * clear;
+		let light = light_in_color(light, color_makeup(real), colors);
 		let look = planet_look(light);
-		let color = colors.star(star_color(planet.color_index));
+		let color = colors.star(real);
 		let width = planet_glow(light);
 		if width > 0.0
 			&& let Some((x, y)) = star_place(bounds.dilate(px(width)), camera, direction, look.0)
@@ -1362,6 +1392,30 @@ mod tests {
 		// Sirius (-1.44) is drawn about three times as wide as a plain dot.
 		let (sirius, _) = star_look(star_light(-1.44));
 		assert!((sirius / STAR_SIZE - 3.08).abs() < 0.05, "{sirius}");
+	}
+
+	#[test]
+	fn stars_of_every_color_look_as_bright_as_their_magnitude() {
+		// Equally bright stars, from the bluest to the reddest: what the eye gets from each dot
+		// (the light it is drawn with, times how bright its color looks) is the same.
+		let seen = |b_minus_v: f32| {
+			let real = star_color(b_minus_v);
+			let light = light_in_color(star_light(3.0), color_makeup(real), EarthColors::Natural);
+			light * luminance(real)
+		};
+		for b_minus_v in [-0.3, 0.0, 0.65, 1.0, 1.5, 2.0] {
+			let ratio = seen(b_minus_v) / seen(0.3);
+			assert!((ratio - 1.0).abs() < 1e-3, "{b_minus_v}: {ratio}");
+		}
+		// Sirius itself (the first star) is drawn as it is.
+		let (_, sirius) = star_colors()[0];
+		assert!((sirius - 1.0).abs() < 0.01, "{sirius}");
+		// The theme's colors leave the light alone.
+		let theme = EarthColors::Theme {
+			band: hsla(0.0, 0.0, 0.1, 1.0),
+			accent: hsla(0.6, 0.5, 0.5, 1.0),
+		};
+		assert_eq!(light_in_color(0.5, 1.2, theme), 0.5);
 	}
 
 	#[test]

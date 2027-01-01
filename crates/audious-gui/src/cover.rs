@@ -798,7 +798,7 @@ pub fn is_dark(background: Hsla) -> bool {
 /// How bright a color looks to the eye, from 0 (black) to 1 (white): the "relative luminance"
 /// of the WCAG accessibility guidelines. Green looks much brighter than blue at the same
 /// strength, so the channels are weighted.
-fn luminance(color: Hsla) -> f32 {
+pub fn luminance(color: Hsla) -> f32 {
 	let rgb = gpui::Rgba::from(color);
 	// Undo the screen's gamma curve, so the values are proportional to real light.
 	let linear = |value: f32| {
